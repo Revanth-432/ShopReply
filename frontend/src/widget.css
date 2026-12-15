@@ -1,0 +1,97 @@
+/* The widget lives inside its own iframe. Keep document sizing out of dashboard pages. */
+.public-widget-page { height: 100dvh; background: var(--panel); }
+.public-chat {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  scrollbar-width: thin;
+}
+.public-chat > * { flex-shrink: 0; }
+.public-chat-header, .chat-header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 15px 18px;
+  background: var(--navy);
+  color: white;
+  border-radius: 9px 9px 0 0;
+}
+.public-chat-avatar, .bot-avatar {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  border-radius: 50%;
+  background: #305671;
+  color: white;
+  font-weight: 600;
+}
+.public-chat-name, .bot-name { min-width: 0; display: grid; gap: 1px; }
+.public-chat-name strong, .bot-name strong { font-size: 15px; font-weight: 600; }
+.public-chat-name small, .bot-name span { color: #DFEAF3; font-size: 12px; }
+.public-chat-messages, .chat-messages {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px;
+  overflow-y: auto;
+  background: var(--panel);
+  scrollbar-width: thin;
+}
+.public-chat-messages { flex: 1 0 122px; }
+.public-chat-state { margin: auto; color: var(--secondary); text-align: center; padding: 14px; }
+.public-message { max-width: 88%; align-self: flex-start; }
+.public-message.user { align-self: flex-end; }
+.message-bubble { max-width: 84%; }
+.public-message p, .message-bubble, .visitor-conversation-message {
+  padding: 11px 14px;
+  color: var(--ink);
+  background: var(--subtle);
+  border-radius: 10px 10px 10px 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.public-message.user p, .user .message-bubble, .visitor-conversation-message.visitor {
+  background: var(--tint);
+  border-radius: 10px 10px 2px 10px;
+}
+.public-chat-input, .visitor-conversation-form { display: flex; align-items: flex-end; gap: 8px; }
+.public-chat-input button, .visitor-conversation-form button { flex: none; }
+.public-chat-input input, .visitor-conversation-form textarea { flex: 1; }
+.public-chat-input { border-top: 1px solid var(--border); padding: 12px 14px 6px; }
+.public-chat-input button { min-height: 44px; }
+.public-callback-area { border-top: 1px solid var(--border); padding: 3px 14px; }
+.public-callback-trigger { text-align: left; }
+.public-callback-form, .visitor-conversation { display: grid; gap: 14px; padding-block: 12px; }
+.public-callback-form > strong { font-size: 16px; color: var(--title); }
+.public-callback-form label { display: grid; gap: 6px; }
+.public-callback-form .public-callback-consent { display: flex; align-items: flex-start; gap: 10px; font-weight: 400; }
+.public-callback-form > div { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.public-callback-error { color: var(--error); }
+.public-callback-success { padding-block: 10px; color: var(--link); }
+.appointment-receipt { display: grid; gap: 8px; padding-bottom: 12px; }
+.appointment-receipt > div { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.appointment-receipt a { font-weight: 600; }
+.appointment-status { gap: 20px; }
+.appointment-status dl { margin: 0; }
+.appointment-status dt { font-size: 13px; color: var(--secondary); }
+.appointment-status dd { margin: 4px 0 0; }
+.appointment-status dd + dt { margin-top: 16px; }
+.appointment-status time { color: inherit; font-size: inherit; }
+.appointment-status [role="status"] p { margin-top: 8px; }
+.public-chat-footer { padding: 6px 10px 10px; color: var(--secondary); text-align: center; font-size: 11px; }
+.public-chat-footer strong { font-size: 12px; }
+.visitor-conversation-heading { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.visitor-conversation-messages { display: grid; gap: 10px; max-height: 220px; overflow-y: auto; }
+.visitor-conversation-message { max-width: 90%; justify-self: start; }
+.visitor-conversation-message.visitor { justify-self: end; }
+.visitor-conversation-message > span { color: var(--secondary); font-size: 12px; }
+.visitor-conversation-message p { margin-top: 4px; }
+@media (max-width: 480px) {
+  .public-chat-messages, .chat-messages { padding: 14px; }
+}

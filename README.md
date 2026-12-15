@@ -1,0 +1,307 @@
+# ShopReply
+
+ShopReply is a JavaScript/JSX React frontend with a local Express API. Owners sign in with an email and password; each owner gets a private shop, FAQ set, and plain-text Knowledge Base stored in MongoDB.
+
+## Requirements
+
+- Node.js 20.19+ or 22.12+
+- A MongoDB Atlas connection string
+
+## Configure and run the backend
+
+In PowerShell, open the first terminal:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+Copy-Item .env.example .env
+notepad .env
+npm install
+npm run dev
+```
+
+Set `MONGODB_URI` to your Atlas connection string and replace `SESSION_SECRET` with a long random secret. Keep `.env` private. The API listens only on `127.0.0.1:3001`.
+
+Semantic matching is optional. To enable it, set `SEMANTIC_MODEL_API_KEY` in `backend/.env`; the configured model endpoint must support OpenAI-compatible chat completions and JSON mode. `SEMANTIC_MODEL_BASE_URL` defaults to `https://api.openai.com/v1`, `SEMANTIC_MODEL_NAME` defaults to `gpt-4o-mini`, and `SEMANTIC_MODEL_TIMEOUT_MS` defaults to `3500` (clamped to 500–5000 ms). Leave the key blank to use FAQ and local text matching only.
+
+## Configure and run the frontend
+
+Open a second terminal:
+
+```powershell
+cd D:\Projects\ShopReply\frontend
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite, usually `http://127.0.0.1:5173`. Create an owner account on first use, then sign in. The existing dashboard appears after authentication. Sign out from the account area at the bottom of the sidebar.
+
+## Knowledge Base
+
+Open **Knowledge Base** in the dashboard navigation to add or upload, preview, edit, replace, publish, unpublish, or delete a source. Plain-text sources are limited to 20,000 characters. PDF uploads must be valid selectable-text PDFs under 10 MB, at most 50 pages, and extract to at most 20,000 characters within an 8-second extraction limit. Encrypted, malformed, scanned-only, and oversized PDFs are rejected; OCR is not supported. PDFs are parsed in memory and discarded rather than stored. Sources belong to the signed-in owner's shop and are private by default, including older sources. Publish is an explicit action. Editing or replacing a published source updates its draft only; the previous approved snapshot remains live until **Publish edits** is chosen. Unpublishing clears that snapshot immediately, and deleting a source removes it from public answers. Replacing a PDF asks for confirmation because it overwrites the source's current draft text.
+
+The private chat preview checks the owner's saved FAQs first using the existing exact-match behavior. If no FAQ matches, it searches that owner's source text for relevant words and returns a short matching excerpt with its source title. If local matching finds nothing and a model key is configured, it sends a bounded set of that shop's FAQ and text excerpts to the semantic selector. The model can only choose a supplied candidate ID or no match; the API returns the original saved answer/excerpt, never model-written answer text. No match or model failure keeps the existing “I don’t have that information yet.” response. Model calls have a 500-character question limit, bounded candidates, a maximum 5-second timeout, and a limit of 20 preview requests per owner per minute. The public widget checks published FAQs first, then only owner-approved source snapshots with its local matcher; it never sends anonymous traffic to a model.
+
+## Private owner agent preview (Phase 1)
+
+The dashboard’s **Use the opt-in agent preview** checkbox selects a bounded LangGraph workflow for the private owner preview only. It is off by default. The existing semantic preview remains unchanged when the checkbox is off, and an unavailable agent falls back to that standard preview with a visible status note. To opt in locally, set these new values in `backend/.env`:
+
+```dotenv
+SHOPREPLY_AGENT_ENABLED=true
+SHOPREPLY_AGENT_GEMINI_API_KEY=your-Gemini-API-key
+SHOPREPLY_AGENT_MODEL=gemini-3.5-flash-lite
+SHOPREPLY_AGENT_TIMEOUT_MS=4500
+```
+
+These are separate settings. Do not replace `SEMANTIC_MODEL_API_KEY`, `SEMANTIC_MODEL_BASE_URL`, or `SEMANTIC_MODEL_NAME`; those continue to control the existing semantic preview. The agent accepts a maximum 500-character question, makes one structured Gemini classification call and, when needed, a translation call within the same 500–5,000 ms model budget. It runs at most four graph nodes (with a recursion limit of five) and is limited to six agent requests per owner per minute. Its read-only tools are `searchKnowledge` for published FAQs and Knowledge Base text, `checkAvailability` for the shop's service schedule, and `searchCatalogue` for published product and service names and INR prices. The app formats verified slot details and booking status directly. Translation uses only the selected published excerpt, preserves numeric facts such as prices, and falls back to the original excerpt if the translation fails its checks. Contact forms submit directly to ShopReply. Without an API key, the standard preview is used with a clear note.
+
+### Start the apps and run the browser smoke test
+
+In the first PowerShell terminal:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run dev
+```
+
+In the second PowerShell terminal:
+
+```powershell
+cd D:\Projects\ShopReply\frontend
+npm run dev
+```
+
+Open the Vite URL (normally `http://127.0.0.1:5173`) and sign in. Add and explicitly publish a fictional price FAQ or Knowledge Base source. In **Embed widget**, set the shop timezone, one service, and future weekly hours. In **Chat preview**, enable **Use the opt-in agent preview** and ask a knowledge-only price question, an availability question for a future time, and a mixed Telugu/English question asking for both. Check that a published price and configured service time appear only when supported by saved data, the availability response says it is not booked, and an unrelated question is not invented. Disable `SHOPREPLY_AGENT_ENABLED` or leave the Gemini key blank and retry; the standard preview should appear with an agent-unavailable note. This browser test requires a Gemini key; automated tests use a mocked model.
+
+Automated mock coverage runs with:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run test:agent
+npm run test:agent-route
+npm run test:semantic
+npm run test:knowledge
+```
+
+The agent suite uses two fictional shops with different prices and schedules, verifies published FAQ precedence, mixed Telugu/English classification, no-match behavior, timezone and future/out-of-hours boundaries, shop isolation, provider-failure fallback, and no changes to shop data. It makes no Gemini network call. The route suite uses a timestamped isolated MongoDB database to verify agent-mode requests reach the private preview route, and that disabled configuration, a missing agent key, and standard preview requests are reported separately; it drops only its isolated test database afterward.
+
+In development, agent preview responses include `X-ShopReply-Agent-Request` (`requested` or `standard`) and `X-ShopReply-Agent-Outcome` (`disabled`, `missing_api_key`, `used`, or `agent_failure`). The backend also writes a safe `[shopreply.agent_preview]` diagnostic with configuration booleans and whether the effective process environment differs from `backend/.env`; it never logs the key or request/content text. `dotenv` loads `backend/.env` before requests are handled, but existing process variables take precedence by default. If the diagnostic reports a mismatch, remove or correct the inherited `SHOPREPLY_AGENT_*` variable and restart `npm run dev`. A provider failure is reported as `agent_failure`, not as missing configuration.
+
+### Knowledge Gaps browser check
+
+1. Start both apps and sign in as a fictional shop owner. In **Chat preview**, enable **Use the opt-in agent preview** and ask “Do you offer student discounts?” before any published FAQ or source answers it. Click **Flag knowledge gap**, review the question, and click **Cancel**. Verify that **Knowledge Gaps** is empty.
+2. Return to the preview and flag the question. Remove any names, phone numbers, emails, or order details, confirm the review, and click **Save knowledge gap**. Open **Knowledge Gaps** and verify that the reviewed question is **Open**, with a count of 1 and a last seen time.
+3. Ask again and flag it again. In the review field, change only capitalization, extra spaces, or the final question mark. Verify that the list still has one entry and that the count is 2.
+4. In **Shop setup**, manually add and save a FAQ for the question. In **Embed widget**, select the FAQ under **FAQs to publish** and save. The widget can stay disabled. Ask the same question in the opt-in preview and verify the published answer appears without **Flag knowledge gap**. Return to **Knowledge Gaps**, click **Mark resolved**, and verify the same entry remains visible as **Resolved** with a count of 2.
+5. Sign in as a second fictional shop owner and verify their gap list is empty. An explicit request to speak to a person, a booked or closed appointment slot, or a preview provider failure should not offer a flag.
+
+Run `npm run test:knowledge-gaps` from `backend` to check the workflow using mocked Gemini and isolated shops. Set `SHOPREPLY_TEST_MONGODB_URI` to use a local MongoDB instance for this test. Resolving a gap changes its status only. A later flag of the same normalized question updates the count and last seen time while preserving that status.
+
+### Catalogue and Sales Agent browser check
+
+1. Start both apps as above and sign in as a fictional shop owner. In **Catalogue**, add Haircut (Service, ₹400), Styling session (Service, ₹650), and Draft trim (Service, ₹300). Give each a short description. Confirm they all start unpublished, then turn on **Publish** for Haircut and Styling session.
+2. In **Chat preview**, enable **Use the opt-in agent preview** and ask “What services can I get under ₹500?” The reply should list only **Haircut — ₹400**. It should give no stock or appointment status. For a term-based check, ask it to recommend a haircut service.
+3. Return to **Catalogue** and turn off **Publish** for Haircut. Ask the budget question again and verify that there is no match. Edit the unpublished item, save, and verify the new price appears in preview only after you publish the item again. Changes to an already published item are visible to the private agent as soon as they are saved.
+4. Sign in to a second fictional shop, publish a ₹350 Trial lesson there, and ask the same budget question. Verify that this shop lists only Trial lesson and that its owner cannot see the first shop’s items in **Catalogue**. The catalogue has no connection to the appointment schedule.
+
+Run `npm run test:catalogue` from `backend` to exercise the owner endpoints and private preview with two isolated shops and a mocked classifier. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'` in that PowerShell session.
+
+### Multilingual replies in the private preview
+
+1. In a fictional shop, publish the FAQ “How much does a haircut cost?” with the answer “A haircut costs ₹400.” Configure Haircut, the `Asia/Kolkata` timezone, and tomorrow’s working hours to include an unreserved 10:30 a.m. slot. Open **Chat preview** and enable **Use the opt-in agent preview**.
+2. Ask “How much is a haircut? Is there a slot tomorrow at 10:30 a.m.?”, “హెయిర్‌కట్ ధర ఎంత? రేపు ఉదయం 10:30కి స్లాట్ ఉందా?”, and “Haircut entha? Repu 10:30 ki slot undha?” The answers should use English, Telugu script, and Roman Telugu in that order. Each should show ₹400 and the same date, local time, timezone, and available status, with no booking made.
+3. Append “Reply in English” to the Roman Telugu question and verify the answer switches to English. Ask “మీ దగ్గర సైకిల్ రిపేర్ చేస్తారా?” and verify a Telugu reply about the missing answer and an **Ask a person** option. Ask “Shop lo evarithonaina matladacha?” and verify a Roman Telugu handoff reply. Use fictional details only in the contact form if you submit a request.
+4. In **Appointment requests**, verify the banner explains that confirming a scheduled appointment reserves its slot and confirming a request-only appointment records the owner’s decision.
+
+### Assisted appointment requests in the private preview
+
+1. Start both apps as above and sign in with a fictional demo owner. In **Embed widget**, save **Allow appointment requests**, a timezone, one service such as Haircut, and working hours that include two upcoming half-hour slots. The public widget can stay disabled.
+2. Enable **Use the opt-in agent preview** and ask “Is Haircut available tomorrow at 10:30 a.m.?” using an actual future slot within those hours. The preview should report availability without opening the form. Open **Appointment requests** and verify that the list is still empty.
+3. Return to **Chat preview**, then ask “Please book a Haircut tomorrow at 10:30 a.m.” Verify the form shows the service, date, local time, and shop timezone. Enter fictional contact details such as Fictional Visitor and `+1 202 555 0147` in the form. Try submitting with the consent box unchecked, then click **Cancel**. Verify the list is still empty.
+4. Ask to book the same slot again. Fill in the fictional contact details, check the consent box, and click **Submit request**. Verify the preview says “Request sent. Your appointment isn’t confirmed yet.” In **Appointment requests**, verify there is exactly one **Pending** request. Ask about availability for that time again to verify that a Pending request still leaves the slot available.
+5. For a stale-slot check, use two tabs signed in as the same demo owner. Open a form for a second slot in both tabs. Submit from one tab and confirm that request in **Appointment requests**. Submit the form in the other tab and verify it shows a slot-unavailable error. Sign into a second fictional owner account and verify neither request appears there.
+
+Run `npm run test:assisted-appointments` from `backend` for the HTTP integration test. It uses a separate test database and a mocked Gemini classifier, including two concurrent submissions with the same idempotency key. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'` in that PowerShell session first.
+
+### Assisted human handoff in the private preview
+
+1. Start both apps as above and sign in to a fictional demo shop. Publish one saved FAQ in **Embed widget**, such as “What are your opening hours?” The public widget can stay disabled. In **Chat preview**, enable **Use the opt-in agent preview**.
+2. Ask “Can I speak to a person?” Click **Ask a person** and check that **Your question** contains only that message and that consent starts unchecked. Click **Cancel**, then check **Leads** is empty.
+3. Return to **Chat preview** and ask a shop question with no published answer, such as “Does the shop repair bicycle frames?” Click **Ask a person**, edit the question, and enter a fictional name and phone number such as Fictional Visitor and `+1 202 555 0168` in the form. Try submitting with consent unchecked. Then check consent, click **Submit**, and verify the preview says “Your request was sent to the shop.”
+4. In **Leads**, verify there is one **Needs human help** lead. Open its conversation, check that only the edited question arrived, then write a test reply and refresh to verify it was saved. Sign in to a second fictional shop and verify the lead is absent there.
+5. Ask the published FAQ in the first shop’s opt-in preview. Verify the saved answer appears without an **Ask a person** button. For HTTP checks covering concurrent retries, authorization, and owner replies, run `npm run test:assisted-handoff` from `backend`. This test uses an isolated database and mocked Gemini, with the same `SHOPREPLY_TEST_MONGODB_URI` option as the appointment test.
+
+## Read-only public widget demo
+
+In the dashboard, open **Embed widget**, select the FAQs that are safe to publish, then explicitly enable the widget and save. Widgets start disabled. The public chat considers selected FAQs first, then explicitly published Knowledge Base snapshots. Unpublished sources and drafts stay private; source answers return only a relevant excerpt. Weak or conflicting matches use the existing fallback, which keeps the **Ask a person** option available when callbacks are enabled. The private semantic matcher is never used for anonymous traffic. The owner page shows a unique public widget ID and a copyable iframe snippet. Disabling the widget makes its public endpoint unavailable.
+
+For a local demo, leave the backend running, then open a second terminal for the dashboard:
+
+```powershell
+cd D:\Projects\ShopReply\frontend
+npm run dev:demo
+```
+
+Open the separate demo storefront at `http://127.0.0.1:4174/demo.html`. Paste one or two widget IDs from the owner dashboard (comma separated) and choose **Load widgets**. The storefront embeds widgets served from the dashboard origin at `http://127.0.0.1:5173`; the different ports create separate origins. The API answers with only the public shop name and one answer. It uses the published-FAQ matcher followed by local matching over that shop's published Knowledge Base snapshots and never calls Gemini. Public requests are rate limited.
+
+The one-line installation loader is served at `http://127.0.0.1:5173/widget.js`. On **Embed widget**, choose **Copy install script**. It includes your public widget ID and loads the existing `/embed/<id>` iframe route; its origin comes from the loader URL. The iframe snippet remains available as a fallback.
+
+Callback requests are separate from FAQ answering. In **Embed widget**, explicitly enable **Allow callback requests**; this is off by default and is only effective while the widget itself is enabled. Visitors can then submit a name, phone, optional short message, and required consent. Leads are stored under that shop, and the signed-in owner can view them on **Leads**. Each lead moves only New → Contacted → Closed; the owner must click the next action and the dashboard changes status only after the server confirms. Closed leads remain visible. The public create endpoint returns only success and provides no lead read or update route. It does not trigger calls, messages, emails, or follow-ups.
+
+When the public widget returns its standard FAQ fallback and callback requests are enabled, visitors can choose **Ask a person**. The existing request form opens with only their latest unanswered question prefilled; the visitor can edit it and must consent to share that question and their contact details before sending. The public response contains no contact details or question text. On the owner’s **Leads** page these are marked **Needs human help** and show the reviewed question. They are New leads and use the same manual status flow.
+
+### Shared inbox browser checklist
+
+1. Use two isolated test owners with their own widgets enabled and callback requests turned on. Open Shop A’s install script on a signed-out storefront, ask a question that gets the fallback, choose **Ask a person**, review or edit the question, enter fictional contact details, check consent, and submit.
+2. Sign in as Shop A and open **Leads**. Confirm the request is marked **Needs human help** and only the reviewed question is shown. Select **Open conversation** and verify the conversation starts with that question only, not the prior chat or the optional callback message.
+3. Send a plain-text owner reply, then return to the same open visitor widget and select **Refresh**. Confirm the reply appears. Send a visitor response and select **Refresh** in the owner conversation to see it.
+4. Sign in as Shop B and confirm Shop A’s lead and conversation are absent. A signed-out owner request, a Shop B owner request using Shop A’s conversation ID, a visitor request using only a widget/conversation ID, and a visitor request using the wrong token must all be denied. The visitor token is held only in the open widget session; closing the widget or switching devices does not provide recovery.
+5. Submit a normal **Request a callback** separately and confirm it still appears as a regular New lead, without a shared conversation. Try an empty message and verify a clear error; refresh and retry a sent message to confirm it is not duplicated.
+
+The owner conversation endpoints require the signed-in shop and CSRF protection for writes. Visitors use an unguessable token held in widget memory and sent in a request header, along with the public widget and conversation IDs. The server stores only its hash. Conversation responses contain message text and timestamps only; they do not contain contact details. Messages are plain text, limited to 2,000 characters, and public and owner conversation requests are rate limited. Messages are fetched only when the visitor or owner selects **Refresh** or sends a message.
+
+### On-demand conversation summary browser check
+
+1. In the local fictional widget, submit an **Ask a person** request asking “Can you do a group haircut?” Use fictional contact details. In the owning shop’s **Leads**, open that conversation and reply “How many people are coming?” Leave the question unanswered.
+2. Click **Summarize conversation**. Review the excerpt, which includes up to four messages of up to 240 characters each. Replace any private text still visible with `[redacted]`, or clear a message to omit it. Click **Cancel** to discard the review, then open it again to verify it starts from the conversation.
+3. Confirm the review and click **Send excerpt for summary**. **Customer request** should show the group haircut request. **What the shop has already said** should show the shop’s question. **Still open** should show that the shop is waiting to know how many people are coming. The sections display supporting excerpts, with no new booking or promise inferred.
+4. Refresh the visitor’s conversation and confirm the messages are the same. Go back to **Leads** and verify the status is unchanged. Reopen the owner conversation and verify the summary was not saved. Sign in as a second fictional owner and verify the conversation is absent from their Leads.
+
+The summary uses the backend’s existing `SHOPREPLY_AGENT_GEMINI_API_KEY`, `SHOPREPLY_AGENT_MODEL`, and `SHOPREPLY_AGENT_TIMEOUT_MS` settings. Opening the review stays inside ShopReply. Only the approved excerpt goes to Gemini, and the returned summary stays in the current owner view. Run `npm run test:conversation-summary` from `backend` to check cross-shop denial, redaction, output validation, and provider failure using fictional data and a mocked model. Set `SHOPREPLY_TEST_MONGODB_URI` to use an isolated local MongoDB instance.
+
+Appointment requests are independently controlled in **Embed widget**. Set a valid IANA timezone (for example `Asia/Kolkata`) and explicitly enable **Allow appointment requests**. For request-only shops, visitors can submit a preferred service, future date/time, name, phone, and consent as before. To offer actual availability, configure one staff member, your own service name, and weekly working hours on a fixed 30-minute grid, then enable **Use scheduled availability**. Each shop offers its own configured service; the public widget lists its future, unreserved slots in that shop’s timezone. The public availability response contains no customer data. Pending requests do not hold slots. New requests are **Pending** and are not bookings. An owner’s **Confirm** action reserves an enabled slot atomically with the status change; **Decline** never reserves it. If the schedule changes and a Pending slot no longer fits, it cannot be confirmed. Older decisions remain recorded decisions and are not converted into reservations. Appointment setup is optional and does not affect FAQ editing or publishing. No slot is confirmed automatically, and no notifications, reminders, or messages are sent.
+
+For a plain HTML page that tests only the generated scripts, open `http://127.0.0.1:4174/install-test.html`. Replace the two placeholder script tags in `frontend/public/install-test.html` with the install snippets copied for two separate owners. This page has no React, ID input, or owner login. Each script creates one keyboard-accessible launcher and does not duplicate its launcher if the same script tag is repeated. The widget stays on ShopReply’s origin inside an iframe, including on narrow screens. These are localhost demos only; production deployment is not included.
+
+### Visitor appointment status
+
+After sending a new request in the public widget, use **Check appointment status** or **Copy link**. If the host blocks clipboard access, select and copy the displayed link manually. Save it before closing the widget or starting another request. Anyone with the full link can read this one request's status. Keep it private. There is no sign-in, phone lookup, link recovery, or automatic notification.
+
+1. In two fictional shops, enable appointment requests and publish a test FAQ. Enable scheduled availability in only the first shop.
+2. Open each widget signed out. Submit with fictional contact details and consent, keep the links, and verify **Pending**. Close the visitor tabs.
+3. In each owner's **Appointment requests**, confirm the request. Reopen each saved link in a new private window. The first should show **Confirmed** with the reserved slot. The second should show acceptance without a reservation. Check the time in the original shop timezone.
+4. Submit a separate request and decline it. Reopen that link to check **Declined**. Changing the shop or a character of the secret should give the same unavailable message. No status page should show visitor contact details.
+
+The widget generates an independent 256-bit secret and keeps it with the retry key until submission succeeds. MongoDB stores a shop-bound hash. The link uses a URL fragment on `/appointment-status`. A lookup sends the credential in the JSON body, omits cookies and referrers, and reads the current request and reservation together. Keep request bodies out of logs. Existing links have no automatic expiry and remain usable if new submissions are disabled. Older requests and private preview submissions have no status link.
+
+From `backend`, run `node --test test/appointment-status.test.js test/assisted-appointments.test.js test/public-widget.test.js` with a test MongoDB connection. The public widget suite reads `MONGODB_URI`.
+
+## Build and health check
+
+```powershell
+cd D:\Projects\ShopReply\frontend
+npm run build
+```
+
+The backend health route remains available without MongoDB and reports `database: not connected`. Auth and shop data operations require MongoDB and return a clear error when it is unavailable.
+
+## API and security
+
+- `GET /api/health` — API and database status.
+- `GET /api/auth/csrf` — secure session CSRF token.
+- `GET /api/auth/me` — current session owner.
+- `POST /api/auth/register` and `POST /api/auth/login` — create an account or sign in.
+- `POST /api/auth/logout` — destroy the current session.
+- `GET /api/shop` and `PUT /api/shop` — load and save only the signed-in owner's shop.
+- `GET /api/knowledge-sources` — list the signed-in owner's sources.
+- `POST /api/knowledge-sources` — add a titled plain-text source.
+- `POST /api/knowledge-sources/upload-pdf` — extract a selectable-text PDF into a private source draft.
+- `PUT /api/knowledge-sources/:sourceId/replace-pdf` — replace only that owner's source draft text from a PDF, retaining the published snapshot.
+- `PATCH /api/knowledge-sources/:sourceId` — edit a source draft without changing its published snapshot.
+- `PATCH /api/knowledge-sources/:sourceId/publication` — explicitly publish the saved text or unpublish it.
+- `DELETE /api/knowledge-sources/:sourceId` — delete a source only when it belongs to the signed-in owner's shop.
+- `POST /api/chat/preview` — answer from an exact saved FAQ first, then local source-text matching, then optional bounded semantic selection; otherwise return the existing fallback.
+- `GET /api/leads` — list leads and handoff conversation links for the signed-in owner's shop.
+- `GET /api/appointment-requests` and `PATCH /api/appointment-requests/:requestId/status` — read the signed-in owner's appointments and record Pending → Confirmed/Declined decisions; scheduled confirmations reserve their slot atomically.
+- `POST /api/public/appointment-status` — read one appointment using the widget ID and private token. Limited to 30 lookups per IP per minute. Returns the shop name, service, requested instant and timezone, decision and reservation status.
+- `GET /api/conversations/:conversationId` and `POST /api/conversations/:conversationId/messages` — read and append plain-text messages only within the signed-in owner's shop; writes require CSRF.
+- `GET /api/conversations/:conversationId/summary-excerpt` and `POST /api/conversations/:conversationId/summary` — prepare and summarize an owner-reviewed excerpt. The summary request requires CSRF and does not write to the conversation.
+- `GET /api/public/widgets/:widgetId/conversations/:conversationId` and `POST /api/public/widgets/:widgetId/conversations/:conversationId/messages` — read and append messages only with the widget ID, conversation ID, and the visitor's conversation token in `X-Conversation-Token`; the token is never returned by the API.
+
+Passwords are hashed, sessions are stored in MongoDB, and session cookies use `HttpOnly`, `SameSite=Lax`, and `Secure` when `NODE_ENV=production`. State-changing requests require the session CSRF token. Sign-in and account creation attempts are rate limited. The old ownerless demo record is left untouched and is not accessible through these routes.
+
+## Knowledge Base integration test
+
+With `MONGODB_URI` configured, run:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run test:knowledge
+```
+
+The test creates two isolated owners and shops in a new database named `sr_kb_api_<timestamp>` on the configured MongoDB cluster. It tests separate private-preview haircut prices, signed-out access denial, sign-in persistence, cross-owner list/delete denial, and per-owner source deletion. It also verifies public KB publication defaults off, separate ₹299/₹499 published answers from signed-out widgets, FAQ precedence, draft edits staying private until republished, unpublishing and deletion removing answers, unrelated-question fallback, and cross-shop publish denial. The generated test database is intentionally left in place; it does not modify the app's existing `test` database or demo shops.
+
+The same test uploads selectable-text PDF fixtures for two isolated shops, publishes the ₹299/₹499 text, replaces one source with a ₹399 PDF, verifies its public answer remains ₹299 until republished, and verifies a failed replacement preserves a different unpublished draft and the published version. It also checks cross-shop replacement denial and same-source replacement. A separate route case sends a normal ReportLab-generated PDF with embedded selectable Unicode text through the authenticated raw-PDF HTTP upload route, verifies `Fringe trim` and `₹149` are extracted into a private draft, and checks that a scanned-only PDF gets the dedicated unsupported error.
+
+PDF parser checks can run without MongoDB:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run test:pdf
+```
+
+This suite verifies Unicode text extraction and clear rejection codes for invalid, scanned-only, over-page, oversized, and wrong-type PDFs.
+
+To exercise the authenticated upload route under the same Node watch runtime used by `npm run dev`, run:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run test:pdf-watch-route
+```
+
+This test starts a temporary development server against a fresh `sr_pdf_watch_<timestamp>` database and uploads the representative selectable-text PDF through the HTTP route. It requires `MONGODB_URI` and does not use existing shops.
+
+### PDF upload browser checklist
+
+1. Sign in as two isolated owners and open each **Knowledge Base**. Upload a selectable-text PDF titled `Haircut prices` containing `A haircut costs ₹299.` for Shop A and `A haircut costs ₹499.` for Shop B. Check each source appears as Private and preview the extracted text.
+2. Publish both sources, enable the two public widgets, and ask `How much does a haircut cost?` in each signed-out widget. Verify A returns ₹299 and B returns ₹499.
+3. In Shop A, choose **Replace PDF** and select a valid PDF containing `A haircut costs ₹399.`. Confirm the replacement warning. Verify the draft now shows ₹399 while the public widget still answers ₹299.
+4. Try replacing A’s source with a non-PDF or encrypted PDF. Verify an error appears and the draft and published preview remain unchanged. Sign in as Shop B and try replacing A’s source; verify it is denied.
+5. Choose **Publish edits** for A and verify the public answer changes to ₹399. Unpublish A’s source and confirm A falls back while B still returns ₹499.
+
+Run semantic matcher tests with:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run test:semantic
+```
+
+These tests use a mocked candidate selector and never call a real model. They cover paraphrased FAQ selection, both shop-specific haircut excerpts, fallback for unrelated/invalid/timeout results, exact/local matching precedence, candidate bounds, and shop-specific candidate isolation.
+
+## Public widget integration test
+
+With MongoDB available, run:
+
+```powershell
+cd D:\Projects\ShopReply\backend
+npm run test:public-widget
+```
+
+The test creates two isolated owners and shops in a new database named `sr_public_widget_<timestamp>`. It checks their distinct published FAQ answers, unpublished FAQ and private-source fallback, disabled/unknown widget behavior, and authentication on owner controls. It leaves this generated test database in place and does not modify existing shops.
+
+The same test now checks callback request consent and phone validation, disabled callback capture, same-key retry deduplication, signed-out lead-read denial, and that a saved lead appears only in its owning shop. It uses fictional test contact details in the isolated test database. It also tests handoff-to-conversation creation and retry deduplication, the visitor → owner reply → visitor reply flow, explicit visitor refresh, message retry deduplication, empty-message validation, and signed-out, wrong-token, and cross-shop access denial.
+
+### Public Knowledge Base browser checklist
+
+1. Sign in as two isolated shop owners. In each **Knowledge Base**, add a source titled `Haircut prices` with `A haircut costs ₹299.` for Shop A and `A haircut costs ₹499.` for Shop B. Confirm each source starts Private.
+2. In **Embed widget**, publish an unrelated FAQ and enable both widgets. Keep the haircut-price FAQ unpublished or absent.
+3. In a signed-out storefront at `http://127.0.0.1:4174/demo.html`, load both public widget IDs and ask `How much does a haircut cost?`. Verify each widget returns only its own published price.
+4. Publish a matching haircut FAQ in Shop A with a different answer. Verify the FAQ answer takes precedence over its source. Unpublish that FAQ and verify the source answer returns again.
+5. Edit Shop A’s published source to `A haircut costs ₹399.` and save. Verify the public answer remains ₹299 until **Publish edits** is selected, then changes to ₹399.
+6. Unpublish the source and verify the fallback returns; publish it again, delete it, and verify the fallback remains. Confirm Shop B still returns ₹499, an unrelated question falls back, and **Ask a person** remains available when callback requests are enabled.
+
+### Callback browser checklist
+
+1. Enable and save the widget and **Allow callback requests** for two test shops.
+2. Open each install script on a separate browser profile/window with no owner account signed in. Check that **Request a callback** appears only for the enabled shop.
+3. Submit fictional contact details with consent checked. Try submitting without consent and with an invalid phone number; both should be rejected.
+4. Confirm the request and timestamp appear in that shop’s **Leads** page after owner sign-in, and do not appear in the other shop’s Leads page.
+5. Disable callback requests and verify the form is no longer offered and a direct submission is rejected. Ask a published FAQ to confirm it still answers; ask about a private Knowledge Base detail and confirm the standard fallback.
+6. On **Leads**, use **Mark contacted** and then **Close lead**. Refresh the page and confirm the lead remains visible as Closed. Verify a second owner cannot change it.
+7. Ask an unsupported question in one widget, choose **Ask a person**, review/edit the question, and submit with consent. Confirm the owner sees only that submitted question with the **Needs human help** label, while the other shop owner sees no such lead.
+8. Set a timezone and enable appointment requests for a test shop. As a signed-out visitor, submit a future service request and verify the success text says it is not confirmed. Confirm it appears once as Pending with the chosen timezone for that owner only. Try a past date, missing consent, a disabled setting, and repeating the same submission.
+9. On the owner’s **Appointment requests** page, confirm one Pending request and decline another. Refresh and verify both decisions persist and the rows remain visible without actions. Try a stale decision and verify it is rejected; an expired request cannot be confirmed but can be declined.
+10. Configure two isolated businesses with different service names (for example, Haircut and Trial lesson), one staff member each, and weekly 30-minute hours. Confirm each public widget shows only its owner’s service and that shop’s available times. In a signed-out widget, choose a future date and available time, then submit two Pending requests for the same slot in Shop A. Confirm both concurrently in Shop A; only one should become Confirmed, and the slot should disappear from A’s public availability while remaining available in Shop B. Also try a past and out-of-hours time, then change A’s schedule so another Pending request no longer fits and verify it remains Pending and cannot be confirmed. Verify FAQ publishing works for a shop with appointment availability left off.
+
+## Browser smoke test
+
+With MongoDB and a semantic model key configured, run both apps and sign in as an owner. Save the FAQ `Do you offer home delivery?` with a known answer, then ask `Is home delivery available?` in the private chat preview; the preview should show the saved FAQ answer. Add a source titled `Haircut prices` with `A haircut costs ₹299`, ask `How much does a haircut cost?`, and confirm the reply includes the saved title and price. Ask an unrelated question and confirm the existing fallback. Sign in as a second owner with a `₹499` source and verify that preview returns only that owner’s price. This is a manual smoke-test procedure; the automated checks above use a mocked selector.

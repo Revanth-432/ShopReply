@@ -1,0 +1,1543 @@
+import bcrypt from 'bcryptjs'
+import MongoStore from 'connect-mongo'
+import dotenv from 'dotenv'
+import express from 'express'
+import { rateLimit } from 'express-rate-limit'
+import session from 'express-session'
+import mongoose from 'mongoose'
+import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import CatalogueItem from './models/CatalogueItem.js'
+import KnowledgeGap from './models/KnowledgeGap.js'
+import Shop from './models/Shop.js'
+import User from './models/User.js'
+import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
+import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
+import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
+import { answerFromPublishedFaqs, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
+import { createOwnerAgent, runOwnerAgentWithFallback } from './services/ownerAgent.js'
+import { extractPdfText, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
+
+const backendDotenv = dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), '../.env') })
+
+const app = express()
+const host = '127.0.0.1'
+const port = Number(process.env.PORT) || 3001
+const cookieName = 'shopreply.sid'
+const csrfCookieName = 'shopreply.csrf'
+const defaultShop = {
+  shopName: 'Juniper & Co.',
+  faqs: [
+    { question: 'What are your opening hours?', answer: 'We’re open Monday to Saturday, 10 am to 7 pm.' },
+    { question: 'Where are you located?', answer: 'You can find us at 24 Park Street, Hyderabad.' },
+    { question: 'Do you offer home delivery?', answer: 'Yes, we deliver across the city. Delivery is free on orders over ₹1,000.' },
+  ],
+}
+const publicWidgetUnavailable = 'This chat is unavailable right now.'
+const widgetIdPattern = /^[a-f0-9]{32}$/i
+const secureCookie = process.env.NODE_ENV === 'production'
+const sessionSecret = process.env.SESSION_SECRET || randomBytes(48).toString('hex')
+const pdfRawBodyErrors = new WeakSet()
+const pdfRawBodyParser = express.raw({ type: () => true, limit: 10 * 1024 * 1024 })
+
+if (secureCookie) app.set('trust proxy', 1)
+app.use(express.json({ limit: '32kb' }))
+
+class FailoverSessionStore extends session.Store {
+  constructor() {
+    super()
+    this.activeStore = new session.MemoryStore()
+  }
+
+  setPersistentStore(store) {
+    this.activeStore = store
+    store.on('error', (error) => console.error('MongoDB session store error:', error.message))
+  }
+
+  get(sid, callback) { this.activeStore.get(sid, callback) }
+  set(sid, value, callback) { this.activeStore.set(sid, value, callback) }
+  destroy(sid, callback) { this.activeStore.destroy(sid, callback) }
+  touch(sid, value, callback) { this.activeStore.touch(sid, value, callback) }
+}
+
+const sessionStore = new FailoverSessionStore()
+
+const sessionOptions = {
+  name: cookieName,
+  secret: sessionSecret,
+  resave: false,
+  saveUninitialized: false,
+  store: sessionStore,
+  cookie: { httpOnly: true, sameSite: 'lax', secure: secureCookie, maxAge: 7 * 24 * 60 * 60 * 1000 },
+}
+app.use(session(sessionOptions))
+
+function databaseUnavailableMessage() {
+  if (!process.env.MONGODB_URI?.trim()) return 'MongoDB is not connected. Add MONGODB_URI to backend/.env and restart the backend.'
+  return 'MongoDB is not connected. Check MONGODB_URI in backend/.env and confirm the database is reachable.'
+}
+
+function requireDatabase(req, res, next) {
+  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: databaseUnavailableMessage() })
+  next()
+}
+
+function requireOwner(req, res, next) {
+  if (!req.session?.ownerId) return res.status(401).json({ error: 'Sign in to access your shop.' })
+  next()
+}
+
+function requireCsrf(req, res, next) {
+  const sent = req.get('x-csrf-token') || ''
+  const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${csrfCookieName}=`))
+  const cookieToken = cookie ? cookie.slice(csrfCookieName.length + 1) : ''
+  const [random, signature, extra] = cookieToken.split('.')
+  const expectedSignature = random ? createHmac('sha256', sessionSecret).update(random).digest('base64url') : ''
+  const sentBuffer = Buffer.from(sent)
+  const cookieBuffer = Buffer.from(cookieToken)
+  const signatureBuffer = Buffer.from(signature || '')
+  const expectedBuffer = Buffer.from(expectedSignature)
+  if (!sent || sentBuffer.length !== cookieBuffer.length || !timingSafeEqual(sentBuffer, cookieBuffer)
+    || !random || !signature || extra !== undefined
+    || signatureBuffer.length !== expectedBuffer.length || !timingSafeEqual(signatureBuffer, expectedBuffer)) {
+    return res.status(403).json({ error: 'Your session security token is missing or expired. Refresh and try again.' })
+  }
+  next()
+}
+
+function validateShopInput(body) {
+  if (typeof body?.shopName !== 'string' || !body.shopName.trim()) return { error: 'Shop name is required and cannot be blank.' }
+  if (!Array.isArray(body.faqs)) return { error: 'FAQs must be an array of up to three question-and-answer pairs.' }
+  if (body.faqs.length > 3) return { error: 'A maximum of three FAQ pairs is allowed.' }
+  const faqs = []
+  for (const [index, faq] of body.faqs.entries()) {
+    if (!faq || typeof faq !== 'object' || Array.isArray(faq)) return { error: `FAQ ${index + 1} must contain a question and an answer.` }
+    if (faq.question !== undefined && typeof faq.question !== 'string') return { error: `FAQ ${index + 1} question must be text.` }
+    if (faq.answer !== undefined && typeof faq.answer !== 'string') return { error: `FAQ ${index + 1} answer must be text.` }
+    const question = (faq.question || '').trim()
+    const answer = (faq.answer || '').trim()
+    if (!question && !answer) continue
+    if (!question || !answer) return { error: `FAQ ${index + 1} must include both a question and an answer.` }
+    faqs.push({ question, answer })
+  }
+  return { value: { shopName: body.shopName.trim(), faqs } }
+}
+
+function validateKnowledgeSource(body) {
+  if (typeof body?.title !== 'string' || !body.title.trim()) return { error: 'A source title is required.' }
+  if (body.title.trim().length > 120) return { error: 'Source titles can be up to 120 characters.' }
+  if (typeof body?.content !== 'string' || !body.content.trim()) return { error: 'Source text is required.' }
+  if (body.content.trim().length > 20000) return { error: 'Source text can be up to 20,000 characters.' }
+  return { value: { title: body.title.trim(), content: body.content.trim() } }
+}
+
+function pdfUploadName(headerValue) {
+  if (typeof headerValue !== 'string' || headerValue.length > 500) return ''
+  let decoded
+  try { decoded = decodeURIComponent(headerValue) } catch { return '' }
+  return decoded.split(/[\\/]/).at(-1) || ''
+}
+
+function pdfSourceTitle(fileName) {
+  const title = fileName.replace(/\.pdf$/i, '').trim().slice(0, 120)
+  return title || 'PDF source'
+}
+
+function sendPdfUploadError(res, error) {
+  if (error instanceof PdfUploadError) return res.status(error.code === 'TOO_LARGE' ? 413 : 400).json({ error: pdfUploadMessage(error.code) })
+  return res.status(503).json({ error: 'Could not process the PDF right now. Please try again.' })
+}
+
+function safePdfErrorCode(error) {
+  const value = error?.parserErrorType || error?.code || error?.type || error?.name || 'UNKNOWN'
+  const code = String(value)
+  return /^[A-Za-z0-9_.-]{1,64}$/.test(code) ? code : 'UNKNOWN'
+}
+
+function logPdfUploadDiagnostic(stage, req, error, receivedByteCount) {
+  if (process.env.NODE_ENV === 'production') return
+  const bodyLength = Buffer.isBuffer(req.body) ? req.body.length : undefined
+  const reportedLength = Number.isSafeInteger(receivedByteCount) && receivedByteCount >= 0
+    ? receivedByteCount
+    : Number.isSafeInteger(error?.received) && error.received >= 0
+      ? error.received
+      : bodyLength ?? 0
+  console.warn('[shopreply.pdf_upload_diagnostic]', JSON.stringify({
+    stage,
+    byteCount: reportedLength,
+    parserCodeOrType: safePdfErrorCode(error),
+  }))
+}
+
+function parsePdfRequestBody(req, res, next) {
+  pdfRawBodyParser(req, res, (error) => {
+    if (error) {
+      pdfRawBodyErrors.add(error)
+      logPdfUploadDiagnostic('raw_request_body', req, error)
+      return next(error)
+    }
+    next()
+  })
+}
+
+function faqPublicationKey(faq, index) {
+  return createHash('sha256').update(`${index}\0${faq.question}\0${faq.answer}`).digest('hex')
+}
+
+function isValidTimeZone(timezone) {
+  if (typeof timezone !== 'string' || !timezone.trim() || timezone.length > 100) return false
+  try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format(new Date()); return true } catch { return false }
+}
+
+export function parseFutureAppointment(dateValue, timeValue, timezone, now = new Date()) {
+  if (typeof dateValue !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(dateValue)
+    || typeof timeValue !== 'string' || !/^\d{2}:\d{2}$/.test(timeValue)
+    || !isValidTimeZone(timezone)) return null
+  const [year, month, day] = dateValue.split('-').map(Number)
+  const [hour, minute] = timeValue.split(':').map(Number)
+  const targetUtc = Date.UTC(year, month - 1, day, hour, minute)
+  const utcDate = new Date(targetUtc)
+  if (utcDate.getUTCFullYear() !== year || utcDate.getUTCMonth() !== month - 1 || utcDate.getUTCDate() !== day || hour > 23 || minute > 59) return null
+  const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const asLocalUtc = (date) => {
+    const parts = Object.fromEntries(formatter.formatToParts(date).map(({ type, value }) => [type, value]))
+    return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute))
+  }
+  const firstGuess = targetUtc
+  const instant = new Date(targetUtc - (asLocalUtc(new Date(firstGuess)) - firstGuess))
+  if (asLocalUtc(instant) !== targetUtc || instant.getTime() <= now.getTime()) return null
+  return instant
+}
+
+function validateWeeklyHours(value) {
+  if (!Array.isArray(value) || value.length !== 7) return { error: 'Set working hours for all seven days.' }
+  const seen = new Set()
+  const weeklyHours = []
+  for (const row of value) {
+    if (!row || !Number.isInteger(row.dayOfWeek) || row.dayOfWeek < 0 || row.dayOfWeek > 6 || seen.has(row.dayOfWeek) || typeof row.enabled !== 'boolean') return { error: 'Working hours must contain one entry for each day.' }
+    seen.add(row.dayOfWeek)
+    const startTime = typeof row.startTime === 'string' ? row.startTime : ''
+    const endTime = typeof row.endTime === 'string' ? row.endTime : ''
+    if (row.enabled && (!/^([01]\d|2[0-3]):(00|30)$/.test(startTime) || !/^([01]\d|2[0-3]):(00|30)$/.test(endTime) || startTime >= endTime)) return { error: 'Choose working hours on a 30-minute grid with the end after the start.' }
+    weeklyHours.push({ dayOfWeek: row.dayOfWeek, enabled: row.enabled, startTime: row.enabled ? startTime : '', endTime: row.enabled ? endTime : '' })
+  }
+  if (seen.size !== 7) return { error: 'Working hours must contain one entry for each day.' }
+  return { value: weeklyHours.sort((a, b) => a.dayOfWeek - b.dayOfWeek) }
+}
+
+function getSlotLocalInfo(slotStart, timezone) {
+  const formatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  const parts = Object.fromEntries(formatter.formatToParts(slotStart).map(({ type, value }) => [type, value]))
+  const date = `${parts.year}-${parts.month}-${parts.day}`
+  const time = `${parts.hour}:${parts.minute}`
+  const [year, month, day] = date.split('-').map(Number)
+  return { date, time, dayOfWeek: new Date(Date.UTC(year, month - 1, day)).getUTCDay() }
+}
+
+function slotFitsSchedule(slotStart, timezone, weeklyHours) {
+  if (!(slotStart instanceof Date) || !Number.isFinite(slotStart.getTime())) return null
+  const local = getSlotLocalInfo(slotStart, timezone)
+  const [hour, minute] = local.time.split(':').map(Number)
+  if (minute % 30 !== 0) return null
+  const startMinute = hour * 60 + minute
+  const endMinute = startMinute + 30
+  const endTime = `${String(Math.floor(endMinute / 60)).padStart(2, '0')}:${String(endMinute % 60).padStart(2, '0')}`
+  const hours = weeklyHours.find((item) => item.dayOfWeek === local.dayOfWeek && item.enabled)
+  if (!hours || local.time < hours.startTime || endTime > hours.endTime) return null
+  return { ...local, endTime }
+}
+
+export function buildAvailableSlots(date, timezone, weeklyHours, reservedSlots, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return []
+  const [year, month, day] = date.split('-').map(Number)
+  const dateCheck = new Date(Date.UTC(year, month - 1, day))
+  if (dateCheck.getUTCFullYear() !== year || dateCheck.getUTCMonth() !== month - 1 || dateCheck.getUTCDate() !== day) return []
+  const dayOfWeek = dateCheck.getUTCDay()
+  const hours = weeklyHours.find((item) => item.dayOfWeek === dayOfWeek && item.enabled)
+  if (!hours) return []
+  const startMinutes = Number(hours.startTime.slice(0, 2)) * 60 + Number(hours.startTime.slice(3))
+  const endMinutes = Number(hours.endTime.slice(0, 2)) * 60 + Number(hours.endTime.slice(3))
+  const reserved = new Set(reservedSlots.map((item) => new Date(item.slotStart).getTime()))
+  const slots = []
+  for (let minute = startMinutes; minute + 30 <= endMinutes; minute += 30) {
+    const time = `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`
+    const slotStart = parseFutureAppointment(date, time, timezone, now)
+    if (slotStart && !reserved.has(slotStart.getTime())) slots.push({ slotStart: slotStart.toISOString(), time })
+  }
+  return slots
+}
+
+export function checkShopAvailability(shop, { serviceChoice, serviceName, date, time }, now = new Date()) {
+  const configuredService = shop.availabilityServiceName?.trim() || ''
+  const timezone = shop.timezone || ''
+  if (serviceChoice === 'ambiguous') {
+    return { status: 'clarification', reason: 'service', serviceName: configuredService }
+  }
+  if (!configuredService) return { status: 'clarification', reason: 'noService' }
+  if (serviceChoice === 'matched' && (!serviceName || serviceName.toLocaleLowerCase() !== configuredService.toLocaleLowerCase())) {
+    return { status: 'clarification', reason: 'service', serviceName: configuredService }
+  }
+  if (!isValidTimeZone(timezone)) return { status: 'clarification', reason: 'noTimezone' }
+  if (!date || !time) return { status: 'clarification', reason: 'dateTime', timezone }
+  const preferredAt = parseFutureAppointment(date, time, timezone, now)
+  if (!preferredAt) return { status: 'clarification', reason: 'future', timezone }
+  if ((shop.reservedSlots || []).some((reservation) => new Date(reservation.slotStart).getTime() === preferredAt.getTime())) {
+    return { status: 'booked', serviceName: configuredService, slotStart: preferredAt.toISOString(), timezone }
+  }
+  if (!slotFitsSchedule(preferredAt, timezone, shop.weeklyWorkingHours || [])) {
+    return { status: 'outside_hours', serviceName: configuredService, slotStart: preferredAt.toISOString(), timezone }
+  }
+  const slot = buildAvailableSlots(date, timezone, shop.weeklyWorkingHours || [], shop.reservedSlots || [], now)
+    .find((candidate) => candidate.time === time)
+  if (!slot) return { status: 'outside_hours', serviceName: configuredService, slotStart: preferredAt.toISOString(), timezone }
+  return { status: 'available', serviceName: configuredService, slotStart: slot.slotStart, timezone }
+}
+
+export function readOwnerAgentConfiguration(env = process.env, envFile = backendDotenv.parsed || {}) {
+  const apiKey = typeof env.SHOPREPLY_AGENT_GEMINI_API_KEY === 'string' ? env.SHOPREPLY_AGENT_GEMINI_API_KEY.trim() : ''
+  const configuredTimeout = Number(env.SHOPREPLY_AGENT_TIMEOUT_MS) || 4500
+  const fileApiKeyConfigured = Boolean(envFile.SHOPREPLY_AGENT_GEMINI_API_KEY?.trim())
+  const fileEnabled = typeof envFile.SHOPREPLY_AGENT_ENABLED === 'string' && envFile.SHOPREPLY_AGENT_ENABLED.trim().toLowerCase() === 'true'
+  const enabled = typeof env.SHOPREPLY_AGENT_ENABLED === 'string' && env.SHOPREPLY_AGENT_ENABLED.trim().toLowerCase() === 'true'
+  return {
+    enabled,
+    apiKeyConfigured: Boolean(apiKey),
+    apiKey,
+    envFileEnabled: fileEnabled,
+    envFileApiKeyConfigured: fileApiKeyConfigured,
+    enablementDiffersFromEnvFile: typeof envFile.SHOPREPLY_AGENT_ENABLED === 'string' && enabled !== fileEnabled,
+    keyConfigurationDiffersFromEnvFile: typeof envFile.SHOPREPLY_AGENT_GEMINI_API_KEY === 'string' && Boolean(apiKey) !== fileApiKeyConfigured,
+    modelName: typeof env.SHOPREPLY_AGENT_MODEL === 'string' && env.SHOPREPLY_AGENT_MODEL.trim() ? env.SHOPREPLY_AGENT_MODEL.trim() : 'gemini-3.5-flash-lite',
+    timeoutMs: Math.min(Math.max(configuredTimeout, 500), 5000),
+  }
+}
+
+export function ownerAgentRequestDisposition(body, config) {
+  if (body?.agentMode !== true) return 'standard_preview'
+  if (!config.enabled) return 'disabled'
+  if (!config.apiKeyConfigured) return 'missing_api_key'
+  return 'configured'
+}
+
+function reportOwnerAgentDiagnostic(res, requestId, outcome, config) {
+  if (process.env.NODE_ENV === 'production') return
+  res.setHeader('X-ShopReply-Agent-Outcome', outcome)
+  console.info(`[shopreply.agent_preview] ${JSON.stringify({
+    requestId,
+    outcome,
+    enabled: config.enabled,
+    apiKeyConfigured: config.apiKeyConfigured,
+    modelName: config.modelName,
+    envFileEnabled: config.envFileEnabled,
+    envFileApiKeyConfigured: config.envFileApiKeyConfigured,
+    enablementDiffersFromEnvFile: config.enablementDiffersFromEnvFile,
+    keyConfigurationDiffersFromEnvFile: config.keyConfigurationDiffersFromEnvFile,
+  })}`)
+}
+
+async function getOrCreateOwnerShop(ownerId) {
+  let shop = await Shop.findOne({ ownerId })
+  if (shop) return shop
+  try {
+    return await Shop.create({ key: `owner-${ownerId.toString()}`, ownerId, ...defaultShop })
+  } catch (error) {
+    if (error?.code === 11000) {
+      shop = await Shop.findOne({ ownerId })
+      if (shop) return shop
+    }
+    throw error
+  }
+}
+
+async function getOwnerWidgetShop(ownerId) {
+  const existing = await getOrCreateOwnerShop(ownerId)
+  if (existing.publicWidgetId) return existing
+  const publicWidgetId = randomBytes(16).toString('hex')
+  try {
+    const updated = await Shop.findOneAndUpdate(
+      { _id: existing._id, ownerId, publicWidgetId: { $exists: false } },
+      { $set: { publicWidgetId, widgetEnabled: false, publishedFaqKeys: [] } },
+      { returnDocument: 'after' },
+    )
+    if (updated) return updated
+  } catch (error) {
+    if (error?.code !== 11000) throw error
+  }
+  return Shop.findOne({ _id: existing._id, ownerId })
+}
+
+function serializeOwnerWidget(shop) {
+  const publishedKeys = new Set(shop.publishedFaqKeys || [])
+  const selectedFaqIndexes = shop.faqs
+    .map((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)) ? index : -1)
+    .filter((index) => index >= 0)
+  return {
+    publicWidgetId: shop.publicWidgetId,
+    enabled: Boolean(shop.widgetEnabled),
+    callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
+    appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled),
+    availabilityEnabled: Boolean(shop.availabilityEnabled),
+    availabilityStaffName: shop.availabilityStaffName || '',
+    availabilityServiceName: shop.availabilityServiceName || '',
+    weeklyWorkingHours: shop.weeklyWorkingHours || [],
+    timezone: shop.timezone || '',
+    selectedFaqIndexes,
+  }
+}
+
+function hashConversationToken(token) {
+  return createHash('sha256').update(token).digest('hex')
+}
+
+function serializeConversation(conversation) {
+  return {
+    id: conversation._id.toString(),
+    messages: conversation.messages.map((message) => ({
+      id: message._id.toString(),
+      sender: message.sender,
+      text: message.text,
+      createdAt: message.createdAt,
+    })),
+  }
+}
+
+function serializeShop(shop) {
+  return { id: shop.id, shopName: shop.shopName, faqs: shop.faqs.map(({ question, answer }) => ({ question, answer })) }
+}
+
+function setSessionOwner(req, user) {
+  return new Promise((resolveSession, rejectSession) => {
+    req.session.regenerate((error) => {
+      if (error) return rejectSession(error)
+      req.session.ownerId = user.id
+      req.session.email = user.email
+      req.session.save((saveError) => saveError ? rejectSession(saveError) : resolveSession())
+    })
+  })
+}
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many sign-in attempts. Please wait 15 minutes and try again.' },
+})
+
+const chatPreviewLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `owner:${req.session.ownerId}`,
+  message: { error: 'You have reached the preview limit. Please wait a minute and try again.' },
+})
+
+const ownerAgentLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 6,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `owner:${req.session.ownerId}`,
+  message: { error: 'Agent preview is rate limited. Please wait a minute and try again.' },
+})
+
+function optionalOwnerAgentLimiter(req, res, next) {
+  if (req.body?.agentMode !== true) return next()
+  return ownerAgentLimiter(req, res, next)
+}
+
+const publicWidgetLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 40,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'This chat is receiving too many messages. Please try again shortly.' },
+})
+
+const callbackRequestLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 10,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many callback requests. Please try again shortly.' },
+})
+
+const publicConversationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many conversation requests. Please try again shortly.' },
+})
+
+const ownerConversationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 60,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `owner:${req.session.ownerId}`,
+  message: { error: 'Too many conversation requests. Please wait a minute and try again.' },
+})
+
+const conversationSummaryLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 6,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `owner:${req.session.ownerId}`,
+  message: { error: 'Too many summary requests. Please wait a minute and try again.' },
+})
+
+const appointmentRequestLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many appointment requests. Please try again shortly.' },
+})
+
+const appointmentStatusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 30,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  message: { error: 'Too many status checks. Please try again in a minute.' },
+})
+
+const assistedAppointmentLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 20,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => `owner:${req.session.ownerId}`,
+  message: { error: 'Too many appointment requests. Please try again shortly.' },
+})
+
+app.get('/api/health', (req, res) => {
+  const connected = mongoose.connection.readyState === 1
+  res.json({ status: 'ok', database: connected ? 'connected' : 'not connected', ...(!connected && { message: databaseUnavailableMessage() }) })
+})
+
+app.get('/api/auth/csrf', (req, res) => {
+  const random = randomBytes(32).toString('base64url')
+  const signature = createHmac('sha256', sessionSecret).update(random).digest('base64url')
+  const csrfToken = `${random}.${signature}`
+  res.cookie(csrfCookieName, csrfToken, {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: secureCookie,
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  })
+  res.json({ csrfToken })
+})
+
+app.get('/api/auth/me', (req, res) => {
+  if (!req.session?.ownerId) return res.json({ user: null })
+  res.json({ user: { email: req.session.email } })
+})
+
+app.post('/api/auth/register', loginLimiter, requireCsrf, requireDatabase, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+  const password = req.body?.password
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' })
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) return res.status(400).json({ error: 'Password must be between 8 and 128 characters.' })
+  try {
+    const passwordHash = await bcrypt.hash(password, 12)
+    const user = await User.create({ email, passwordHash })
+    await setSessionOwner(req, user)
+    res.status(201).json({ user: { email: user.email } })
+  } catch (error) {
+    if (error?.code === 11000) return res.status(409).json({ error: 'An account with that email already exists.' })
+    console.error('Could not create owner account:', error.message)
+    res.status(503).json({ error: 'Could not create your account. Please try again.' })
+  }
+})
+
+app.post('/api/auth/login', loginLimiter, requireCsrf, requireDatabase, async (req, res) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
+  const password = req.body?.password
+  try {
+    const user = await User.findOne({ email })
+    const matches = user && typeof password === 'string' && await bcrypt.compare(password, user.passwordHash)
+    if (!matches) return res.status(401).json({ error: 'Email or password is incorrect.' })
+    await setSessionOwner(req, user)
+    res.json({ user: { email: user.email } })
+  } catch (error) {
+    console.error('Could not sign in owner:', error.message)
+    res.status(503).json({ error: 'Could not sign in right now. Please try again.' })
+  }
+})
+
+app.post('/api/auth/logout', requireCsrf, requireOwner, (req, res, next) => {
+  req.session.destroy((error) => {
+    if (error) return next(error)
+    res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: secureCookie })
+    res.clearCookie(csrfCookieName, { httpOnly: false, sameSite: 'lax', secure: secureCookie, path: '/' })
+    res.json({ ok: true })
+  })
+})
+
+app.get('/api/shop', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    res.json({ shop: serializeShop(shop) })
+  } catch (error) {
+    console.error('Could not load owner shop:', error.message)
+    res.status(503).json({ error: 'Could not load shop data from MongoDB. Check the database connection and try again.' })
+  }
+})
+
+app.put('/api/shop', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const validation = validateShopInput(req.body)
+  if (validation.error) return res.status(400).json({ error: validation.error })
+  try {
+    await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOneAndUpdate({ ownerId: req.session.ownerId }, { $set: validation.value }, { returnDocument: 'after', runValidators: true })
+    res.json({ shop: serializeShop(shop) })
+  } catch (error) {
+    console.error('Could not save owner shop:', error.message)
+    res.status(503).json({ error: 'Could not save shop data to MongoDB. Check the database connection and try again.' })
+  }
+})
+
+function serializeCatalogueItem({ _id, name, type, description, pricePaise, published }) {
+  return { id: _id.toString(), name, type, description, pricePaise, published }
+}
+
+app.get('/api/catalogue', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    const items = await CatalogueItem.find({ shopId: shop._id }).sort({ name: 1, _id: 1 }).lean()
+    return res.json({ items: items.map(serializeCatalogueItem) })
+  } catch {
+    return res.status(503).json({ error: 'Could not load the catalogue. Please try again.' })
+  }
+})
+
+app.post('/api/catalogue', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const item = CatalogueItemInput.safeParse(req.body)
+  if (!item.success) return res.status(400).json({ error: 'Enter a name, type, description, and valid INR price with up to two decimal places.' })
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    const created = await CatalogueItem.create({ ...item.data, shopId: shop._id, published: false })
+    return res.status(201).json({ item: serializeCatalogueItem(created) })
+  } catch {
+    return res.status(503).json({ error: 'Could not add the catalogue item. Please try again.' })
+  }
+})
+
+async function updateCatalogueItem(req, res, changes) {
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    const item = await CatalogueItem.findOneAndUpdate(
+      { _id: req.params.itemId, shopId: shop._id }, { $set: changes }, { returnDocument: 'after', runValidators: true },
+    )
+    if (!item) return res.status(404).json({ error: 'Catalogue item not found.' })
+    return res.json({ item: serializeCatalogueItem(item) })
+  } catch {
+    return res.status(503).json({ error: 'Could not update the catalogue item. Please try again.' })
+  }
+}
+
+app.patch('/api/catalogue/:itemId', requireOwner, requireCsrf, requireDatabase, (req, res) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.itemId)) return res.status(404).json({ error: 'Catalogue item not found.' })
+  const item = CatalogueItemInput.safeParse(req.body)
+  if (!item.success) return res.status(400).json({ error: 'Enter a name, type, description, and valid INR price with up to two decimal places.' })
+  return updateCatalogueItem(req, res, item.data)
+})
+
+app.patch('/api/catalogue/:itemId/publication', requireOwner, requireCsrf, requireDatabase, (req, res) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.itemId)) return res.status(404).json({ error: 'Catalogue item not found.' })
+  const { published } = req.body || {}
+  if (typeof published !== 'boolean') return res.status(400).json({ error: 'Choose whether to publish this item.' })
+  return updateCatalogueItem(req, res, { published })
+})
+
+function serializeKnowledgeGap({ _id, question, count, lastSeenAt, status }) {
+  return { id: _id.toString(), question, count, lastSeenAt, status }
+}
+
+app.get('/api/knowledge-gaps', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    const gaps = await KnowledgeGap.find({ shopId: shop._id }).sort({ lastSeenAt: -1, _id: -1 }).lean()
+    return res.json({ gaps: gaps.map(serializeKnowledgeGap) })
+  } catch {
+    return res.status(503).json({ error: 'Could not load knowledge gaps. Please try again.' })
+  }
+})
+
+app.post('/api/knowledge-gaps', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const input = KnowledgeGapInput.safeParse(req.body)
+  if (!input.success) return res.status(400).json({ error: 'Enter a question and confirm that you removed private details.' })
+  const reviewed = reviewGapQuestion(input.data.question)
+  if (reviewed.error) return res.status(400).json({ error: reviewed.error })
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    if (!validKnowledgeGapOffer(input.data.offer, shop._id, req.sessionID, sessionSecret)) {
+      return res.status(403).json({ error: 'This review has expired or belongs to another session. Ask the question again in preview.' })
+    }
+    const gap = await recordKnowledgeGap(shop._id, reviewed)
+    return res.json({ gap: serializeKnowledgeGap(gap) })
+  } catch {
+    return res.status(503).json({ error: 'Could not save the knowledge gap. Please try again.' })
+  }
+})
+
+app.patch('/api/knowledge-gaps/:gapId/resolve', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.gapId)) return res.status(404).json({ error: 'Knowledge gap not found.' })
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    const gap = await KnowledgeGap.findOneAndUpdate(
+      { _id: req.params.gapId, shopId: shop._id }, { $set: { status: 'Resolved' } }, { returnDocument: 'after' },
+    )
+    if (!gap) return res.status(404).json({ error: 'Knowledge gap not found.' })
+    return res.json({ gap: serializeKnowledgeGap(gap) })
+  } catch {
+    return res.status(503).json({ error: 'Could not resolve the knowledge gap. Please try again.' })
+  }
+})
+
+app.get('/api/widget', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const shop = await getOwnerWidgetShop(req.session.ownerId)
+    res.json({ widget: serializeOwnerWidget(shop) })
+  } catch (error) {
+    console.error('Could not load owner widget settings:', error.message)
+    res.status(503).json({ error: 'Could not load widget settings. Please try again.' })
+  }
+})
+
+app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const { enabled, faqIndexes, callbackRequestsEnabled, appointmentRequestsEnabled, timezone, availabilityEnabled, availabilityStaffName, availabilityServiceName, weeklyWorkingHours } = req.body || {}
+  if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether the widget is enabled.' })
+  if (callbackRequestsEnabled !== undefined && typeof callbackRequestsEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether callback requests are enabled.' })
+  if (appointmentRequestsEnabled !== undefined && typeof appointmentRequestsEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether appointment requests are enabled.' })
+  if (availabilityEnabled !== undefined && typeof availabilityEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether appointment availability is enabled.' })
+  if (availabilityStaffName !== undefined && (typeof availabilityStaffName !== 'string' || availabilityStaffName.trim().length > 100)) return res.status(400).json({ error: 'Enter a staff name up to 100 characters.' })
+  if (availabilityServiceName !== undefined && (typeof availabilityServiceName !== 'string' || availabilityServiceName.trim().length > 120)) return res.status(400).json({ error: 'Enter a service name up to 120 characters.' })
+  if (timezone !== undefined && (typeof timezone !== 'string' || timezone.length > 100 || (timezone.trim() && !isValidTimeZone(timezone.trim())))) return res.status(400).json({ error: 'Enter a valid IANA timezone, such as Asia/Kolkata.' })
+  if (!Array.isArray(faqIndexes) || faqIndexes.length > 3
+    || faqIndexes.some((index) => !Number.isInteger(index) || index < 0 || index > 2)
+    || new Set(faqIndexes).size !== faqIndexes.length) {
+    return res.status(400).json({ error: 'Choose up to three valid saved FAQs.' })
+  }
+  if (enabled && faqIndexes.length === 0) return res.status(400).json({ error: 'Select at least one FAQ before enabling the widget.' })
+
+  try {
+    const ownerShop = await getOwnerWidgetShop(req.session.ownerId)
+    const validatedHours = weeklyWorkingHours === undefined ? { value: ownerShop.weeklyWorkingHours || [] } : validateWeeklyHours(weeklyWorkingHours)
+    if (validatedHours.error) return res.status(400).json({ error: validatedHours.error })
+    if (faqIndexes.some((index) => !ownerShop.faqs[index]?.question || !ownerShop.faqs[index]?.answer)) {
+      return res.status(400).json({ error: 'Only complete saved FAQs can be published.' })
+    }
+    const publishedFaqKeys = faqIndexes.map((index) => faqPublicationKey(ownerShop.faqs[index], index))
+    const nextCallbackSetting = callbackRequestsEnabled ?? Boolean(ownerShop.callbackRequestsEnabled)
+    const nextAppointmentSetting = appointmentRequestsEnabled ?? Boolean(ownerShop.appointmentRequestsEnabled)
+    const nextTimezone = timezone === undefined ? (ownerShop.timezone || '') : timezone.trim()
+    const nextAvailability = availabilityEnabled ?? Boolean(ownerShop.availabilityEnabled)
+    const nextStaffName = availabilityStaffName === undefined ? (ownerShop.availabilityStaffName || '') : availabilityStaffName.trim()
+    const nextServiceName = availabilityServiceName === undefined ? (ownerShop.availabilityServiceName || '') : availabilityServiceName.trim()
+    if (nextAppointmentSetting && !isValidTimeZone(nextTimezone)) return res.status(400).json({ error: 'Choose a valid shop timezone before enabling appointment requests.' })
+    if (nextAvailability && (!nextAppointmentSetting || !nextStaffName || !nextServiceName || !isValidTimeZone(nextTimezone) || !validatedHours.value.some((row) => row.enabled))) return res.status(400).json({ error: 'Enable appointment requests and set a service, staff member, timezone, and at least one working day before enabling availability.' })
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId },
+      { $set: { widgetEnabled: enabled, publishedFaqKeys, callbackRequestsEnabled: nextCallbackSetting, appointmentRequestsEnabled: nextAppointmentSetting, timezone: nextTimezone, availabilityEnabled: nextAvailability, availabilityStaffName: nextStaffName, availabilityServiceName: nextServiceName, weeklyWorkingHours: validatedHours.value } },
+      { returnDocument: 'after', runValidators: true },
+    )
+    res.json({ widget: serializeOwnerWidget(shop) })
+  } catch (error) {
+    console.error('Could not save owner widget settings:', error.message)
+    res.status(503).json({ error: 'Could not save widget settings. Please try again.' })
+  }
+})
+
+app.get('/api/leads', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId }).select('leads conversations')
+    const leads = (shop?.leads || []).map((lead) => ({
+      id: lead._id.toString(), name: lead.name, phone: lead.phone,
+      message: lead.message, status: lead.status, createdAt: lead.createdAt,
+      statusUpdatedAt: lead.statusUpdatedAt,
+      type: lead.type,
+      ...(lead.type === 'human_handoff' ? {
+        question: lead.question,
+        conversationId: shop.conversations.find((conversation) => conversation.leadId.equals(lead._id))?._id.toString(),
+      } : {}),
+    })).sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    res.json({ leads })
+  } catch (error) {
+    console.error('Could not load owner callback requests.')
+    res.status(503).json({ error: 'Could not load callback requests. Please try again.' })
+  }
+})
+
+app.post('/api/chat/preview/handoff-requests', requireOwner, requireCsrf, ownerConversationLimiter, requireDatabase, (req, res) => {
+  return submitContactRequest(req, res, { ownerId: req.session.ownerId }, { privatePreview: true })
+})
+
+app.get('/api/conversations/:conversationId', requireOwner, ownerConversationLimiter, requireDatabase, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.conversationId)) return res.status(404).json({ error: 'Conversation not found.' })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOne({
+      _id: ownerShop._id,
+      ownerId: req.session.ownerId,
+      'conversations._id': req.params.conversationId,
+    }).select('conversations')
+    const conversation = shop?.conversations.find((item) => item._id.toString() === req.params.conversationId)
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found in your shop.' })
+    res.json({ conversation: serializeConversation(conversation) })
+  } catch {
+    console.error('Could not load owner conversation.')
+    res.status(503).json({ error: 'Could not load the conversation. Please try again.' })
+  }
+})
+
+app.get('/api/conversations/:conversationId/summary-excerpt', requireOwner, ownerConversationLimiter, requireDatabase, async (req, res) => {
+  const { conversationId } = req.params
+  if (!mongoose.isObjectIdOrHexString(conversationId)) return res.status(404).json({ error: 'Conversation not found.' })
+  res.set('Cache-Control', 'no-store')
+  try {
+    const excerpt = await loadSummaryExcerpt(req.session.ownerId, new mongoose.Types.ObjectId(conversationId))
+    if (!excerpt) return res.status(404).json({ error: 'Conversation not found in your shop.' })
+    return res.json({ excerpt })
+  } catch {
+    return res.status(503).json({ error: 'Could not prepare the conversation excerpt. Please try again.' })
+  }
+})
+
+app.post('/api/conversations/:conversationId/summary', requireOwner, requireCsrf, conversationSummaryLimiter, requireDatabase, async (req, res) => {
+  const { conversationId } = req.params
+  if (!mongoose.isObjectIdOrHexString(conversationId)) return res.status(404).json({ error: 'Conversation not found.' })
+  res.set('Cache-Control', 'no-store')
+  const input = ConversationSummaryInput.safeParse(req.body)
+  if (!input.success) return res.status(400).json({ error: 'Review and approve one to four short excerpts before requesting a summary.' })
+
+  try {
+    const excerpt = await loadSummaryExcerpt(req.session.ownerId, new mongoose.Types.ObjectId(conversationId))
+    if (!excerpt) return res.status(404).json({ error: 'Conversation not found in your shop.' })
+    const messages = approvedSummaryMessages(excerpt, input.data.messages)
+    if (!messages) return res.status(400).json({ error: 'Use [redacted] to replace private details or clear a message to omit it. Reopen the review if the conversation changed.' })
+
+    const { apiKey, modelName, timeoutMs } = readOwnerAgentConfiguration()
+    if (!apiKey) return res.status(503).json({ error: 'Conversation summaries require the server’s Gemini agent key.' })
+    const model = new ChatGoogleGenerativeAI({ apiKey, model: modelName, temperature: 0, maxOutputTokens: 256, maxRetries: 0 })
+    const summary = await summarizeReviewedExcerpt(model, messages, timeoutMs)
+    return res.json({ summary })
+  } catch {
+    return res.status(503).json({ error: 'Could not generate a verified summary. Please try again.' })
+  }
+})
+
+app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsrf, ownerConversationLimiter, requireDatabase, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.conversationId)) return res.status(404).json({ error: 'Conversation not found.' })
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
+  const idempotencyKey = req.get('Idempotency-Key') || ''
+  if (!text || text.length > 2000) return res.status(400).json({ error: 'Enter a message up to 2,000 characters.' })
+  if (!/^[a-f0-9-]{16,80}$/i.test(idempotencyKey)) return res.status(400).json({ error: 'The message could not be verified. Please try again.' })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const conversationId = new mongoose.Types.ObjectId(req.params.conversationId)
+    const message = { sender: 'owner', text, idempotencyKey, createdAt: new Date() }
+    const shop = await Shop.findOneAndUpdate(
+      {
+        _id: ownerShop._id,
+        ownerId: req.session.ownerId,
+        conversations: { $elemMatch: { _id: conversationId, messages: { $not: { $elemMatch: { idempotencyKey } } } } },
+      },
+      { $push: { 'conversations.$.messages': message } },
+      { returnDocument: 'after', runValidators: true, projection: { conversations: 1 } },
+    )
+    let conversation = shop?.conversations.find((item) => item._id.equals(conversationId))
+    if (!conversation) {
+      const currentShop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId, 'conversations._id': conversationId }).select('conversations')
+      conversation = currentShop?.conversations.find((item) => item._id.equals(conversationId))
+      if (!conversation || !conversation.messages.some((item) => item.idempotencyKey === idempotencyKey)) {
+        return res.status(404).json({ error: 'Conversation not found in your shop.' })
+      }
+    }
+    res.json({ conversation: serializeConversation(conversation) })
+  } catch {
+    console.error('Could not save owner conversation message.')
+    res.status(503).json({ error: 'Could not send the message. Please try again.' })
+  }
+})
+
+app.get('/api/appointment-requests', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId }).select('appointmentRequests')
+    const requests = (shop?.appointmentRequests || []).map((item) => ({
+      id: item._id.toString(), service: item.service, preferredAt: item.preferredAt,
+      timezone: item.timezone, name: item.name, phone: item.phone,
+      status: item.status, createdAt: item.createdAt, statusUpdatedAt: item.statusUpdatedAt,
+      availabilityManaged: Boolean(item.availabilityManaged),
+    })).sort((a, b) => new Date(a.preferredAt) - new Date(b.preferredAt))
+    res.json({ requests })
+  } catch {
+    console.error('Could not load owner appointment requests.')
+    res.status(503).json({ error: 'Could not load appointment requests. Please try again.' })
+  }
+})
+
+app.post('/api/appointment-requests', requireOwner, requireCsrf, assistedAppointmentLimiter, requireDatabase, (req, res) => {
+  return submitAppointmentRequest(req, res, {
+    ownerId: req.session.ownerId, appointmentRequestsEnabled: true, availabilityEnabled: true,
+  }, { assisted: true })
+})
+
+app.patch('/api/appointment-requests/:requestId/status', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const { requestId } = req.params
+  const { status } = req.body || {}
+  if (!mongoose.isValidObjectId(requestId)) return res.status(400).json({ error: 'Invalid appointment request ID.' })
+  if (!['Confirmed', 'Declined'].includes(status)) return res.status(400).json({ error: 'Choose Confirmed or Declined.' })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const updatedAt = new Date()
+    const currentShop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId, appointmentRequests: { $elemMatch: { _id: requestId, status: 'Pending' } } }).select('timezone availabilityEnabled availabilityServiceName weeklyWorkingHours appointmentRequests')
+    const currentRequest = currentShop?.appointmentRequests.find((item) => item._id.toString() === requestId && item.status === 'Pending')
+    if (!currentRequest) return res.status(409).json({ error: 'This request is no longer pending. Refresh to see its latest status.' })
+    const pendingRequest = { _id: requestId, status: 'Pending' }
+    const query = { _id: ownerShop._id, ownerId: req.session.ownerId, appointmentRequests: { $elemMatch: pendingRequest } }
+    const update = { $set: { 'appointmentRequests.$[target].status': status, 'appointmentRequests.$[target].statusUpdatedAt': updatedAt } }
+    if (status === 'Confirmed') {
+      pendingRequest.preferredAt = { $gt: updatedAt }
+      if (currentRequest.availabilityManaged) {
+        if (!currentShop.availabilityEnabled || currentRequest.service !== currentShop.availabilityServiceName || !isValidTimeZone(currentShop.timezone) || currentRequest.timezone !== currentShop.timezone) return res.status(409).json({ error: 'Availability changed. This request no longer matches the shop service or schedule.' })
+        const local = slotFitsSchedule(currentRequest.preferredAt, currentShop.timezone, currentShop.weeklyWorkingHours || [])
+        if (!local) return res.status(409).json({ error: 'Availability changed. This request no longer fits the shop schedule.' })
+        query.timezone = currentShop.timezone
+        query.availabilityEnabled = true
+        query.availabilityServiceName = currentRequest.service
+        query.weeklyWorkingHours = { $elemMatch: { dayOfWeek: local.dayOfWeek, enabled: true, startTime: { $lte: local.time }, endTime: { $gte: local.endTime } } }
+        query.reservedSlots = { $not: { $elemMatch: { slotStart: currentRequest.preferredAt } } }
+        pendingRequest.availabilityManaged = true
+        pendingRequest.preferredAt = { $eq: currentRequest.preferredAt, $gt: updatedAt }
+        pendingRequest.timezone = currentRequest.timezone
+        update.$push = { reservedSlots: { slotStart: currentRequest.preferredAt, requestId: currentRequest._id, createdAt: updatedAt } }
+      }
+    }
+    const shop = await Shop.findOneAndUpdate(
+      query,
+      update,
+      { returnDocument: 'after', runValidators: true, projection: { appointmentRequests: 1 }, arrayFilters: [{ 'target._id': new mongoose.Types.ObjectId(requestId), 'target.status': 'Pending' }] },
+    )
+    const item = shop?.appointmentRequests.find((requestItem) => requestItem._id.toString() === requestId)
+    if (!item) return res.status(409).json({ error: status === 'Confirmed' && currentRequest.availabilityManaged ? 'This slot is no longer available or the schedule changed. The request remains Pending.' : 'This request is no longer pending or its requested time has passed. Refresh to see its latest status.' })
+    res.json({ request: { id: item._id.toString(), status: item.status, statusUpdatedAt: item.statusUpdatedAt } })
+  } catch {
+    console.error('Could not save appointment request decision.')
+    res.status(503).json({ error: 'Could not save the appointment decision. Please try again.' })
+  }
+})
+
+app.patch('/api/leads/:leadId/status', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const { leadId } = req.params
+  const { status } = req.body || {}
+  if (!mongoose.isValidObjectId(leadId)) return res.status(400).json({ error: 'Invalid lead ID.' })
+  if (!['Contacted', 'Closed'].includes(status)) return res.status(400).json({ error: 'Choose a valid next lead status.' })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const previousStatus = status === 'Contacted' ? 'New' : 'Contacted'
+    const statusUpdatedAt = new Date()
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId, leads: { $elemMatch: { _id: leadId, status: previousStatus } } },
+      { $set: { 'leads.$.status': status, 'leads.$.statusUpdatedAt': statusUpdatedAt } },
+      { returnDocument: 'after', runValidators: true, projection: { leads: 1 } },
+    )
+    const lead = shop?.leads.find((item) => item._id.toString() === leadId)
+    if (!lead) return res.status(409).json({ error: 'This lead has changed or cannot move to that status.' })
+    res.json({ lead: { id: lead._id.toString(), status: lead.status, statusUpdatedAt: lead.statusUpdatedAt } })
+  } catch {
+    console.error('Could not update callback request status.')
+    res.status(503).json({ error: 'Could not update the lead status. Please try again.' })
+  }
+})
+
+function serializeKnowledgeSource(source) {
+  return { id: source.id || source._id.toString(), title: source.title, content: source.content, published: Boolean(source.published), publishedContent: source.publishedContent || '', createdAt: source.createdAt }
+}
+
+app.get('/api/knowledge-sources', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId }).select('knowledgeSources')
+    res.json({ sources: shop.knowledgeSources.map(serializeKnowledgeSource) })
+  } catch (error) {
+    console.error('Could not load owner knowledge sources:', error.message)
+    res.status(503).json({ error: 'Could not load your knowledge sources. Please try again.' })
+  }
+})
+
+app.post('/api/knowledge-sources', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const validation = validateKnowledgeSource(req.body)
+  if (validation.error) return res.status(400).json({ error: validation.error })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId },
+      { $push: { knowledgeSources: validation.value } },
+      { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
+    )
+    if (!shop) return res.status(404).json({ error: 'Your shop could not be found.' })
+    res.status(201).json({ source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
+  } catch (error) {
+    console.error('Could not save owner knowledge source:', error.message)
+    res.status(503).json({ error: 'Could not save your knowledge source. Please try again.' })
+  }
+})
+
+app.post('/api/knowledge-sources/upload-pdf', requireOwner, requireCsrf, requireDatabase, parsePdfRequestBody, async (req, res) => {
+  const fileName = pdfUploadName(req.get('X-File-Name'))
+  let extractedText
+  try {
+    extractedText = await extractPdfText(req.body, fileName, req.get('Content-Type'))
+  } catch (error) {
+    logPdfUploadDiagnostic(error.stage || 'text_extraction', req, error)
+    return sendPdfUploadError(res, error)
+  }
+  const validation = validateKnowledgeSource({ title: pdfSourceTitle(fileName), content: extractedText })
+  if (validation.error) return res.status(400).json({ error: validation.error })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId },
+      { $push: { knowledgeSources: validation.value } },
+      { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
+    )
+    if (!shop) return res.status(404).json({ error: 'Your shop could not be found.' })
+    res.status(201).json({ source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
+  } catch (error) {
+    console.error('Could not save extracted Knowledge Base PDF text:', error.message)
+    res.status(503).json({ error: 'Could not save the extracted PDF text. Please try again.' })
+  }
+})
+
+app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsrf, requireDatabase, parsePdfRequestBody, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
+  let ownerShop
+  try {
+    ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const ownsSource = await Shop.exists({ _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId })
+    if (!ownsSource) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+  } catch (error) {
+    console.error('Could not verify Knowledge Base PDF replacement ownership:', error.message)
+    return res.status(503).json({ error: 'Could not replace the source right now. Please try again.' })
+  }
+  const fileName = pdfUploadName(req.get('X-File-Name'))
+  let extractedText
+  try {
+    extractedText = await extractPdfText(req.body, fileName, req.get('Content-Type'))
+  } catch (error) {
+    logPdfUploadDiagnostic(error.stage || 'text_extraction', req, error)
+    return sendPdfUploadError(res, error)
+  }
+  try {
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
+      { $set: { 'knowledgeSources.$.content': extractedText } },
+      { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
+    )
+    const source = shop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
+    if (!source) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+    res.json({ source: serializeKnowledgeSource(source) })
+  } catch (error) {
+    console.error('Could not replace Knowledge Base PDF text:', error.message)
+    res.status(503).json({ error: 'Could not save the replacement PDF text. Your saved source was not changed.' })
+  }
+})
+
+app.patch('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
+  const validation = validateKnowledgeSource(req.body)
+  if (validation.error) return res.status(400).json({ error: validation.error })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
+      { $set: { 'knowledgeSources.$.title': validation.value.title, 'knowledgeSources.$.content': validation.value.content } },
+      { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
+    )
+    const source = shop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
+    if (!source) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+    res.json({ source: serializeKnowledgeSource(source) })
+  } catch (error) {
+    console.error('Could not update owner knowledge source:', error.message)
+    res.status(503).json({ error: 'Could not update your knowledge source. Please try again.' })
+  }
+})
+
+app.patch('/api/knowledge-sources/:sourceId/publication', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
+  if (typeof req.body?.published !== 'boolean') return res.status(400).json({ error: 'Choose whether this source is published.' })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const currentShop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId }).select('knowledgeSources')
+    const currentSource = currentShop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
+    if (!currentSource) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+    const currentContent = currentSource.content
+    const published = req.body.published
+    const setValues = { 'knowledgeSources.$.published': published, 'knowledgeSources.$.publishedContent': published ? currentContent : '' }
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId, knowledgeSources: { $elemMatch: { _id: req.params.sourceId, content: currentContent } } },
+      { $set: setValues },
+      { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
+    )
+    const source = shop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
+    if (!source) return res.status(409).json({ error: 'This source changed while you were publishing it. Refresh and try again.' })
+    res.json({ source: serializeKnowledgeSource(source) })
+  } catch (error) {
+    console.error('Could not change owner knowledge source publication:', error.message)
+    res.status(503).json({ error: 'Could not update source publication. Please try again.' })
+  }
+})
+
+app.delete('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
+  try {
+    const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const shop = await Shop.findOneAndUpdate(
+      { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
+      { $pull: { knowledgeSources: { _id: req.params.sourceId } } },
+      { returnDocument: 'after', projection: { _id: 1 } },
+    )
+    if (!shop) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+    res.json({ deleted: true, sourceId: req.params.sourceId })
+  } catch (error) {
+    console.error('Could not delete owner knowledge source:', error.message)
+    res.status(503).json({ error: 'Could not delete your knowledge source. Please try again.' })
+  }
+})
+
+export function readPublishedShopKnowledge(shop, query) {
+  const publishedKeys = new Set(shop.publishedFaqKeys || [])
+  const publishedFaqs = (shop.faqs || []).filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
+  const faqAnswer = answerFromPublishedFaqs(query, publishedFaqs)
+  if (faqAnswer !== noKnowledgeAnswer) return { found: true, answer: faqAnswer }
+
+  const publishedSources = (shop.knowledgeSources || [])
+    .filter((source) => source.published && typeof source.publishedContent === 'string' && source.publishedContent.trim())
+    .map((source) => ({ title: source.title, published: true, publishedContent: source.publishedContent }))
+  const sourceAnswer = findPublishedKnowledgeAnswer(query, publishedSources)
+  return sourceAnswer ? { found: true, answer: sourceAnswer } : { found: false, answer: null }
+}
+
+function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs) {
+  const configuredService = shop.availabilityServiceName?.trim() || ''
+  const validTimezone = isValidTimeZone(shop.timezone) ? shop.timezone : ''
+  const agentTimezone = validTimezone || 'UTC'
+  return createOwnerAgent({
+    model: new ChatGoogleGenerativeAI({
+      apiKey,
+      model: modelName,
+      temperature: 0,
+      maxOutputTokens: 256,
+      maxRetries: 0,
+    }),
+    timezone: agentTimezone,
+    serviceName: configuredService,
+    timeoutMs,
+    searchKnowledge: async (query) => readPublishedShopKnowledge(shop, query),
+    searchCatalogue: async (query) => searchPublishedCatalogue(shop._id, query),
+    checkAvailability: async (args) => checkShopAvailability(shop, args),
+  })
+}
+
+app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAgentLimiter, requireCsrf, requireDatabase, async (req, res) => {
+  const question = typeof req.body?.question === 'string' ? req.body.question.trim() : ''
+  if (!question) return res.status(400).json({ error: 'Enter a question to preview.' })
+  if (question.length > 500) return res.status(400).json({ error: 'Questions can be up to 500 characters.' })
+  const diagnosticId = randomBytes(6).toString('hex')
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Diagnostic-Id', diagnosticId)
+    const agentRequested = req.body?.agentMode === true
+    if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Agent-Request', agentRequested ? 'requested' : 'standard')
+    if (agentRequested) {
+      const config = readOwnerAgentConfiguration()
+      const outcome = ownerAgentRequestDisposition(req.body, config)
+      if (outcome === 'disabled' || outcome === 'missing_api_key') {
+        reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config)
+        return res.json({
+          answer: await answerFromShop(question, shop, undefined, diagnosticId),
+          agentStatus: outcome,
+          agentMessage: outcome === 'disabled'
+            ? 'Agent preview is disabled in the backend; showing the standard preview.'
+            : 'The agent Gemini key is not configured in the backend; showing the standard preview.',
+        })
+      }
+      const result = await runOwnerAgentWithFallback(
+        { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs).invoke(question) },
+        () => answerFromShop(question, shop, undefined, diagnosticId),
+      )
+      reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config)
+      if (result.agentStatus !== 'used') {
+        result.agentStatus = 'agent_failure'
+        result.agentMessage = 'The agent call failed; showing the standard preview.'
+      }
+      if (result.appointmentSlot) {
+        const { serviceName, slotStart, timezone } = result.appointmentSlot
+        delete result.appointmentSlot
+        if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
+          const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
+          result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
+        }
+      }
+      if (result.knowledgeGapOffered) {
+        delete result.knowledgeGapOffered
+        result.knowledgeGapOffer = createKnowledgeGapOffer(shop._id, req.sessionID, sessionSecret)
+      }
+      return res.json(result)
+    }
+    res.json({ answer: await answerFromShop(question, shop, undefined, diagnosticId) })
+  } catch (error) {
+    console.error('Could not generate chat preview:', error.message)
+    res.status(503).json({ error: 'Could not load chat preview from your shop data.' })
+  }
+})
+
+app.get('/api/public/widgets/:widgetId', publicWidgetLimiter, requireDatabase, async (req, res) => {
+  const { widgetId } = req.params
+  if (!widgetIdPattern.test(widgetId)) return res.status(404).json({ error: publicWidgetUnavailable })
+  try {
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone')
+    if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
+    res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
+  } catch (error) {
+    console.error('Could not load public widget:', error.message)
+    res.status(503).json({ error: publicWidgetUnavailable })
+  }
+})
+
+app.post('/api/public/widgets/:widgetId/callback-requests', callbackRequestLimiter, requireDatabase, (req, res) => {
+  const { widgetId } = req.params
+  if (!widgetIdPattern.test(widgetId)) return res.status(404).json({ error: publicWidgetUnavailable })
+  return submitContactRequest(req, res, { publicWidgetId: widgetId, widgetEnabled: true, callbackRequestsEnabled: true })
+})
+
+async function submitContactRequest(req, res, scope, { privatePreview = false } = {}) {
+  const { name, phone, consent, question = '', conversationToken = '', type: requestedType = 'callback', message: requestedMessage = '' } = req.body || {}
+  const type = privatePreview ? 'human_handoff' : requestedType
+  const message = privatePreview ? '' : requestedMessage
+  const requestKey = req.get('Idempotency-Key') || ''
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) return res.status(400).json({ error: 'Enter a name up to 100 characters.' })
+  if (typeof phone !== 'string' || phone.trim().length > 30 || !/^\+?[0-9][0-9\s().-]{6,28}[0-9]$/.test(phone.trim())) return res.status(400).json({ error: 'Enter a valid phone number.' })
+  if (typeof message !== 'string' || message.trim().length > 500) return res.status(400).json({ error: 'The message can be up to 500 characters.' })
+  if (!['callback', 'human_handoff'].includes(type)) return res.status(400).json({ error: 'Choose a valid request type.' })
+  if (typeof question !== 'string' || question.trim().length > 500 || (type === 'human_handoff' && !question.trim())) return res.status(400).json({ error: 'Review a question up to 500 characters.' })
+  if (!privatePreview && type === 'human_handoff' && (typeof conversationToken !== 'string' || !/^[a-f0-9]{64}$/i.test(conversationToken))) return res.status(400).json({ error: 'The conversation could not be verified. Please try again.' })
+  if (consent !== true) return res.status(400).json({ error: 'Consent is required before sharing your details.' })
+  if (!/^[a-f0-9-]{16,80}$/i.test(requestKey)) return res.status(400).json({ error: 'The request could not be verified. Please try again.' })
+  // The prefix separates private retries from the public widget's accepted key format.
+  const idempotencyKey = privatePreview ? `preview:${createHash('sha256').update(requestKey).digest('hex')}` : requestKey
+
+  try {
+    const leadId = new mongoose.Types.ObjectId()
+    const conversationId = type === 'human_handoff' ? new mongoose.Types.ObjectId() : null
+    const tokenHash = type === 'human_handoff' ? hashConversationToken(privatePreview ? randomBytes(32).toString('hex') : conversationToken) : ''
+    const lead = {
+      _id: leadId,
+      name: name.trim(),
+      phone: phone.trim(),
+      message: message.trim(),
+      type,
+      question: type === 'human_handoff' ? question.trim() : '',
+      status: 'New',
+      idempotencyKey,
+    }
+    const conversation = type === 'human_handoff' ? {
+      _id: conversationId,
+      leadId,
+      tokenHash,
+      messages: [{ sender: 'visitor', text: question.trim(), idempotencyKey, createdAt: new Date() }],
+    } : null
+    const query = { ...scope, leads: { $not: { $elemMatch: { idempotencyKey } } } }
+    const additions = { leads: lead, ...(conversation ? { conversations: conversation } : {}) }
+    const shop = await Shop.findOneAndUpdate(query, {
+      $push: additions,
+    }, { returnDocument: 'after', runValidators: true, projection: { _id: 1 } })
+    if (!shop) {
+      const duplicateScope = privatePreview ? scope : { publicWidgetId: scope.publicWidgetId }
+      const duplicateShop = await Shop.findOne({ ...duplicateScope, 'leads.idempotencyKey': idempotencyKey }).select('leads conversations')
+      const duplicateLead = duplicateShop?.leads.find((item) => item.idempotencyKey === idempotencyKey)
+      if (duplicateLead) {
+        if (type === 'human_handoff') {
+          const duplicateConversation = duplicateShop.conversations.find((item) => item.leadId.equals(duplicateLead._id))
+          if (!duplicateConversation || (!privatePreview && duplicateConversation.tokenHash !== tokenHash)) {
+            return res.status(409).json({ error: privatePreview ? 'This handoff request was already submitted. Check Leads to continue.' : 'This handoff request was already submitted. Refresh the widget to continue.' })
+          }
+          return res.status(200).json({ success: true, conversationId: duplicateConversation._id.toString() })
+        }
+        return res.status(200).json({ success: true })
+      }
+      return res.status(404).json({ error: privatePreview ? 'Your shop is unavailable. Reload the preview and try again.' : publicWidgetUnavailable })
+    }
+    res.status(201).json({ success: true, ...(conversation ? { conversationId: conversationId.toString() } : {}) })
+  } catch {
+    console.error('Could not save contact request.')
+    res.status(503).json({ error: 'Could not save your request. Please try again.' })
+  }
+}
+
+app.get('/api/public/widgets/:widgetId/conversations/:conversationId', publicConversationLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, conversationId } = req.params
+  const token = req.get('X-Conversation-Token') || ''
+  if (!widgetIdPattern.test(widgetId) || !mongoose.isValidObjectId(conversationId) || !/^[a-f0-9]{64}$/i.test(token)) {
+    return res.status(404).json({ error: 'Conversation not found.' })
+  }
+  try {
+    const shop = await Shop.findOne({
+      publicWidgetId: widgetId,
+      widgetEnabled: true,
+      conversations: { $elemMatch: { _id: conversationId, tokenHash: hashConversationToken(token) } },
+    }).select('conversations')
+    const conversation = shop?.conversations.find((item) => item._id.toString() === conversationId)
+    if (!conversation) return res.status(404).json({ error: 'Conversation not found.' })
+    res.json({ messages: serializeConversation(conversation).messages })
+  } catch {
+    console.error('Could not load public conversation.')
+    res.status(503).json({ error: 'Could not load this conversation. Please try again.' })
+  }
+})
+
+app.post('/api/public/widgets/:widgetId/conversations/:conversationId/messages', publicConversationLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, conversationId: conversationIdValue } = req.params
+  const token = req.get('X-Conversation-Token') || ''
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
+  const idempotencyKey = req.get('Idempotency-Key') || ''
+  if (!widgetIdPattern.test(widgetId) || !mongoose.isValidObjectId(conversationIdValue) || !/^[a-f0-9]{64}$/i.test(token)) {
+    return res.status(404).json({ error: 'Conversation not found.' })
+  }
+  if (!text || text.length > 2000) return res.status(400).json({ error: 'Enter a message up to 2,000 characters.' })
+  if (!/^[a-f0-9-]{16,80}$/i.test(idempotencyKey)) return res.status(400).json({ error: 'The message could not be verified. Please try again.' })
+  try {
+    const conversationId = new mongoose.Types.ObjectId(conversationIdValue)
+    const tokenHash = hashConversationToken(token)
+    const message = { sender: 'visitor', text, idempotencyKey, createdAt: new Date() }
+    const shop = await Shop.findOneAndUpdate(
+      {
+        publicWidgetId: widgetId,
+        widgetEnabled: true,
+        conversations: { $elemMatch: { _id: conversationId, tokenHash, messages: { $not: { $elemMatch: { idempotencyKey } } } } },
+      },
+      { $push: { 'conversations.$.messages': message } },
+      { returnDocument: 'after', runValidators: true, projection: { conversations: 1 } },
+    )
+    let conversation = shop?.conversations.find((item) => item._id.equals(conversationId))
+    if (!conversation) {
+      const duplicateShop = await Shop.findOne({
+        publicWidgetId: widgetId,
+        widgetEnabled: true,
+        conversations: { $elemMatch: { _id: conversationId, tokenHash } },
+      }).select('conversations')
+      conversation = duplicateShop?.conversations.find((item) => item._id.equals(conversationId))
+      if (!conversation || !conversation.messages.some((item) => item.idempotencyKey === idempotencyKey)) {
+        return res.status(404).json({ error: 'Conversation not found.' })
+      }
+    }
+    res.json({ messages: serializeConversation(conversation).messages })
+  } catch {
+    console.error('Could not save public conversation message.')
+    res.status(503).json({ error: 'Could not send your message. Please try again.' })
+  }
+})
+
+function appointmentTokenHash(widgetId, token) {
+  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null
+  return createHash('sha256').update(`appointment:${widgetId}:${token}`).digest('hex')
+}
+
+// Use a body-only lookup so access logs never need to contain a bearer credential.
+app.post('/api/public/appointment-status', (req, res, next) => {
+  res.set('Cache-Control', 'no-store')
+  next()
+}, appointmentStatusLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, token } = req.body || {}
+  const invalid = () => res.status(404).json({ error: 'This appointment status link is invalid or unavailable.' })
+  if (typeof widgetId !== 'string' || !widgetIdPattern.test(widgetId)) return invalid()
+  const hash = appointmentTokenHash(widgetId, token)
+  if (!hash) return invalid()
+  try {
+    // Read the decision and its exact reservation from one snapshot. Only the
+    // public fields leave MongoDB, even if the shop has other appointments.
+    const [result] = await Shop.aggregate([
+      { $match: { publicWidgetId: widgetId, 'appointmentRequests.statusTokenHash': hash } },
+      { $project: {
+        shopName: 1, reservedSlots: 1,
+        item: { $first: { $filter: {
+          input: '$appointmentRequests', as: 'entry', cond: { $eq: ['$$entry.statusTokenHash', hash] },
+        } } },
+      } },
+      { $project: {
+        _id: 0, shopName: 1, service: '$item.service', preferredAt: '$item.preferredAt',
+        timezone: '$item.timezone', status: '$item.status',
+        slotReserved: { $and: [
+          { $eq: ['$item.status', 'Confirmed'] },
+          { $eq: ['$item.availabilityManaged', true] },
+          { $anyElementTrue: [{ $map: {
+            input: { $ifNull: ['$reservedSlots', []] }, as: 'slot',
+            in: { $and: [
+              { $eq: ['$$slot.requestId', '$item._id'] },
+              { $eq: ['$$slot.slotStart', '$item.preferredAt'] },
+            ] },
+          } }] },
+        ] },
+      } },
+    ])
+    if (!result) return invalid()
+    res.json(result)
+  } catch {
+    res.status(503).json({ error: 'Could not check your appointment. Please try again.' })
+  }
+})
+
+app.post('/api/public/widgets/:widgetId/appointment-requests', appointmentRequestLimiter, requireDatabase, (req, res) => {
+  const { widgetId } = req.params
+  if (!widgetIdPattern.test(widgetId)) return res.status(404).json({ error: publicWidgetUnavailable })
+  return submitAppointmentRequest(req, res, { publicWidgetId: widgetId, widgetEnabled: true, appointmentRequestsEnabled: true })
+})
+
+async function submitAppointmentRequest(req, res, scope, { assisted = false } = {}) {
+  const { service, date, time, slotStart, timezone, name, phone, consent } = req.body || {}
+  const idempotencyKey = req.get('Idempotency-Key') || ''
+  if (typeof service !== 'string' || !service.trim() || service.trim().length > 120) return res.status(400).json({ error: 'Enter a service up to 120 characters.' })
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 100) return res.status(400).json({ error: 'Enter a name up to 100 characters.' })
+  if (typeof phone !== 'string' || phone.trim().length > 30 || !/^\+?[0-9][0-9\s().-]{6,28}[0-9]$/.test(phone.trim())) return res.status(400).json({ error: 'Enter a valid phone number.' })
+  if (consent !== true) return res.status(400).json({ error: 'Consent is required before sharing your details.' })
+  if (!/^[a-f0-9-]{16,80}$/i.test(idempotencyKey)) return res.status(400).json({ error: 'The request could not be verified. Please try again.' })
+  // Older clients and assisted submissions have no visitor status link.
+  const withLink = !assisted && req.body.statusToken !== undefined
+  const statusTokenHash = withLink && appointmentTokenHash(scope.publicWidgetId, req.body.statusToken)
+  if (withLink && !statusTokenHash) return res.status(400).json({ error: 'The request could not be verified. Please try again.' })
+  try {
+    const shop = await Shop.findOne(scope).select('timezone availabilityEnabled availabilityServiceName weeklyWorkingHours reservedSlots')
+    if (!shop || !isValidTimeZone(shop.timezone)) {
+      return res.status(404).json({ error: assisted ? 'Appointment requests are unavailable for this shop.' : publicWidgetUnavailable })
+    }
+    const duplicateQuery = {
+      _id: shop._id, ...scope,
+      appointmentRequests: { $elemMatch: { idempotencyKey, ...(withLink && { statusTokenHash }) } },
+    }
+    if ((assisted || withLink) && await Shop.exists(duplicateQuery)) return res.status(200).json({ success: true })
+    if (assisted && (timezone !== shop.timezone || service.trim() !== shop.availabilityServiceName)) {
+      return res.status(409).json({ error: 'The shop service or timezone changed. Check availability again.' })
+    }
+    let preferredAt
+    let availabilityManaged = false
+    let scheduleSlot
+    if (shop.availabilityEnabled) {
+      if (!shop.availabilityServiceName || service.trim() !== shop.availabilityServiceName) return res.status(400).json({ error: 'Choose the service offered by this shop.' })
+      if (typeof slotStart !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(slotStart)) return res.status(400).json({ error: 'Choose an available time from the shop schedule.' })
+      preferredAt = new Date(slotStart)
+      if (!Number.isFinite(preferredAt.getTime()) || preferredAt.toISOString() !== slotStart || preferredAt.getTime() <= Date.now() || (assisted && preferredAt.getTime() % 60000 !== 0)) return res.status(400).json({ error: 'Choose a valid future time.' })
+      scheduleSlot = slotFitsSchedule(preferredAt, shop.timezone, shop.weeklyWorkingHours || [])
+      if (!scheduleSlot) return res.status(400).json({ error: 'That time is outside the shop’s current working hours.' })
+      if ((shop.reservedSlots || []).some((reservation) => new Date(reservation.slotStart).getTime() === preferredAt.getTime())) return res.status(409).json({ error: 'That time is no longer available. Choose another slot.' })
+      availabilityManaged = true
+    } else {
+      preferredAt = parseFutureAppointment(date, time, shop.timezone)
+      if (!preferredAt) return res.status(400).json({ error: 'Choose a valid future date and time in the shop’s timezone.' })
+    }
+    const updatedShop = await Shop.findOneAndUpdate({
+      _id: shop._id, ...scope,
+      ...(assisted && { availabilityServiceName: service.trim(), $expr: { $lt: ['$$NOW', preferredAt] } }),
+      ...(availabilityManaged && {
+        availabilityEnabled: true,
+        timezone: shop.timezone,
+        weeklyWorkingHours: { $elemMatch: { dayOfWeek: scheduleSlot.dayOfWeek, enabled: true, startTime: { $lte: scheduleSlot.time }, endTime: { $gte: scheduleSlot.endTime } } },
+        reservedSlots: { $not: { $elemMatch: { slotStart: preferredAt } } },
+      }),
+      appointmentRequests: { $not: { $elemMatch: withLink ? { $or: [{ idempotencyKey }, { statusTokenHash }] } : { idempotencyKey } } },
+    }, { $push: { appointmentRequests: {
+      service: service.trim(), preferredAt, timezone: shop.timezone,
+      name: name.trim(), phone: phone.trim(), status: 'Pending', availabilityManaged, idempotencyKey,
+      ...(withLink && { statusTokenHash }),
+    } } }, { returnDocument: 'after', runValidators: true, projection: { _id: 1 } })
+    if (!updatedShop) {
+      const duplicate = await Shop.exists(duplicateQuery)
+      if (duplicate) return res.status(200).json({ success: true })
+      if (assisted) return res.status(409).json({ error: 'That time is no longer available. Check availability again.' })
+      return res.status(404).json({ error: publicWidgetUnavailable })
+    }
+    res.status(201).json({ success: true })
+  } catch {
+    console.error('Could not save appointment request.')
+    res.status(503).json({ error: 'Could not save your appointment request. Please try again.' })
+  }
+}
+
+app.get('/api/public/widgets/:widgetId/availability', publicWidgetLimiter, requireDatabase, async (req, res) => {
+  const { widgetId } = req.params
+  if (!widgetIdPattern.test(widgetId)) return res.status(404).json({ error: publicWidgetUnavailable })
+  const { date } = req.query
+  try {
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true, appointmentRequestsEnabled: true, availabilityEnabled: true }).select('timezone availabilityServiceName weeklyWorkingHours reservedSlots')
+    if (!shop || !isValidTimeZone(shop.timezone)) return res.status(404).json({ error: publicWidgetUnavailable })
+    res.json({ service: shop.availabilityServiceName || '', durationMinutes: 30, timezone: shop.timezone, slots: buildAvailableSlots(String(date || ''), shop.timezone, shop.weeklyWorkingHours || [], shop.reservedSlots || []) })
+  } catch {
+    console.error('Could not load public appointment availability.')
+    res.status(503).json({ error: publicWidgetUnavailable })
+  }
+})
+
+app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatabase, async (req, res) => {
+  const { widgetId } = req.params
+  if (!widgetIdPattern.test(widgetId)) return res.status(404).json({ error: publicWidgetUnavailable })
+  const question = typeof req.body?.question === 'string' ? req.body.question.trim() : ''
+  if (!question) return res.status(400).json({ error: 'Enter a question.' })
+  if (question.length > 500) return res.status(400).json({ error: 'Questions can be up to 500 characters.' })
+  try {
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources')
+    if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
+    const publishedKeys = new Set(shop.publishedFaqKeys || [])
+    const publishedFaqs = shop.faqs.filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
+    const faqAnswer = answerFromPublishedFaqs(question, publishedFaqs)
+    const publishedSources = shop.knowledgeSources
+      .filter((source) => source.published && source.publishedContent)
+      .map((source) => ({ published: true, publishedContent: source.publishedContent }))
+    const answer = faqAnswer !== noKnowledgeAnswer ? faqAnswer : findPublishedKnowledgeAnswer(question, publishedSources) || noKnowledgeAnswer
+    res.json({ shopName: shop.shopName, answer })
+  } catch (error) {
+    console.error('Could not answer public widget question:', error.message)
+    res.status(503).json({ error: publicWidgetUnavailable })
+  }
+})
+
+app.use((error, req, res, next) => {
+  if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Request body must be valid JSON.' })
+  if (error.type === 'entity.too.large') return res.status(413).json({ error: req.get('Content-Type')?.toLowerCase().startsWith('application/pdf') ? 'PDF files must be 10 MB or smaller.' : 'Request body is too large.' })
+  if (!pdfRawBodyErrors.has(error)) console.error('Unhandled API error:', error.message)
+  res.status(500).json({ error: 'Unexpected server error.' })
+})
+
+export async function connectDatabase(uri = process.env.MONGODB_URI?.trim(), options = {}) {
+  if (!uri) throw new Error('MONGODB_URI is not configured')
+  await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000, ...options })
+  sessionStore.setPersistentStore(MongoStore.create({ client: mongoose.connection.getClient(), collectionName: 'sessions' }))
+  return mongoose.connection
+}
+
+export function startServer() {
+  const server = app.listen(port, host, () => {
+    console.log(`ShopReply API listening on http://${host}:${port}`)
+    const mongoUri = process.env.MONGODB_URI?.trim()
+    if (!mongoUri) {
+      console.warn('MongoDB is not connected. Set MONGODB_URI in backend/.env to enable account and shop routes.')
+      return
+    }
+    connectDatabase(mongoUri)
+      .then(() => console.log('MongoDB connected.'))
+      .catch((error) => console.error('MongoDB connection failed. Check backend/.env and database network access.', error.message))
+  })
+  return server
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) startServer()
+
+export default app

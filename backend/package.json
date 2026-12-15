@@ -1,0 +1,39 @@
+{
+  "name": "shopreply-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test:knowledge": "node --test test/knowledge-base.test.js",
+    "test:knowledge-gaps": "node --test test/knowledge-gaps.test.js",
+    "test:pdf": "node --test test/pdf-extraction.test.js",
+    "test:pdf-watch-route": "node --test test/pdf-watch-route.test.js",
+    "test:semantic": "node --test test/semantic-matching.test.js",
+    "test:agent": "node --test test/owner-agent.test.js",
+    "test:agent-route": "node --test test/agent-preview-route.test.js",
+    "test:catalogue": "node --test test/catalogue.test.js",
+    "test:assisted-appointments": "node --test test/assisted-appointments.test.js",
+    "test:assisted-handoff": "node --test test/assisted-handoff.test.js",
+    "test:conversation-summary": "node --test test/conversation-summary.test.js",
+    "test:public-widget": "node --test test/public-widget.test.js"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.5.4",
+    "@langchain/google-genai": "^2.3.9",
+    "@langchain/langgraph": "^1.8.0",
+    "bcryptjs": "^3.0.3",
+    "connect-mongo": "^6.0.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^8.7.5",
+    "express-session": "^1.19.0",
+    "mongoose": "^9.13.3",
+    "pdfjs-dist": "^6.5.438",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "supertest": "^7.3.2"
+  }
+}
