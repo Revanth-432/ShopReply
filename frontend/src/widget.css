@@ -95,3 +95,8 @@
 @media (max-width: 480px) {
   .public-chat-messages, .chat-messages { padding: 14px; }
 }
+
+.email-conversation { max-width: 620px; margin: 6vh auto; padding: 24px; display: grid; gap: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; }
+.email-conversation h1 { font-size: 22px; }
+.email-conversation .visitor-conversation-messages { max-height: 52dvh; }
+.email-conversation .visitor-conversation-message p { white-space: pre-wrap; overflow-wrap: anywhere; }

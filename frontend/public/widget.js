@@ -17,6 +17,9 @@
 
   const widgetOrigin = scriptUrl.origin
   const frameUrl = new URL(`/embed/${encodeURIComponent(widgetId)}`, widgetOrigin)
+  if (location.origin === 'http://127.0.0.1:4174' && location.pathname === '/install-test.html') {
+    frameUrl.hash = 'install-test'
+  }
   const host = document.createElement('div')
   host.setAttribute('data-shopreply-widget', widgetId)
   host.setAttribute('data-shopreply-origin', widgetOrigin)

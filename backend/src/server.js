@@ -1,3 +1,7 @@
+import { z } from 'zod'
+import { alertSettings, requestAlertCode, sendOwnerAlert, verifyAlertCode } from './services/ownerAlerts.js'
+import { appointmentTokenHash, notificationView, notifyDecision, prepareNotification, receiptToken, verifyAppointmentEmail } from './services/appointmentEmail.js'
+import { digest as hashConversationToken, deliver, deliveryView, invite, verification, verify } from './services/conversationEmail.js'
 import bcrypt from 'bcryptjs'
 import MongoStore from 'connect-mongo'
 import dotenv from 'dotenv'
@@ -13,16 +17,19 @@ import CatalogueItem from './models/CatalogueItem.js'
 import KnowledgeGap from './models/KnowledgeGap.js'
 import Shop from './models/Shop.js'
 import User from './models/User.js'
+import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadEdit } from './services/leadAgent.js'
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
 import { answerFromPublishedFaqs, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
 import { createOwnerAgent, runOwnerAgentWithFallback } from './services/ownerAgent.js'
+import { createWidgetPilot, pilotReason } from './services/widgetPilot.js'
 import { extractPdfText, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
 
 const backendDotenv = dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), '../.env') })
 
 const app = express()
+const widgetPilot = createWidgetPilot()
 const host = '127.0.0.1'
 const port = Number(process.env.PORT) || 3001
 const cookieName = 'shopreply.sid'
@@ -387,15 +394,16 @@ function serializeOwnerWidget(shop) {
   }
 }
 
-function hashConversationToken(token) {
-  return createHash('sha256').update(token).digest('hex')
+function visitorAccess(hash) {
+  return { $or: [{ tokenHash: hash }, { continuationHash: hash, verifiedAt: { $exists: true } }] }
 }
 
-function serializeConversation(conversation) {
+function serializeConversation(conversation, owner = false) {
   return {
     id: conversation._id.toString(),
     messages: conversation.messages.map((message) => ({
       id: message._id.toString(),
+      ...(owner && message.emailStatus ? deliveryView(message) : {}),
       sender: message.sender,
       text: message.text,
       createdAt: message.createdAt,
@@ -756,6 +764,26 @@ app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, r
   }
 })
 
+app.get('/api/insights', requireOwner, requireDatabase, async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  try {
+    // Project only the fields needed for totals. Legacy leads predate the type field.
+    const shop = await Shop.findOne({ ownerId: req.session.ownerId })
+      .select('leads.type appointmentRequests.status').lean()
+    const appointments = shop?.appointmentRequests || []
+    const openGaps = shop ? await KnowledgeGap.find({ shopId: shop._id, status: 'Open' })
+      .sort({ count: -1, lastSeenAt: -1, _id: 1 }).limit(5).select('question count -_id').lean() : []
+    res.json({
+      callbacks: (shop?.leads || []).filter(lead => !lead.type || lead.type === 'callback').length,
+      pending: appointments.filter(item => item.status === 'Pending').length,
+      confirmed: appointments.filter(item => item.status === 'Confirmed').length,
+      openGaps,
+    })
+  } catch {
+    res.status(503).json({ error: 'Could not load insights. Please try again.' })
+  }
+})
+
 app.get('/api/leads', requireOwner, requireDatabase, async (req, res) => {
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
@@ -792,7 +820,7 @@ app.get('/api/conversations/:conversationId', requireOwner, ownerConversationLim
     }).select('conversations')
     const conversation = shop?.conversations.find((item) => item._id.toString() === req.params.conversationId)
     if (!conversation) return res.status(404).json({ error: 'Conversation not found in your shop.' })
-    res.json({ conversation: serializeConversation(conversation) })
+    res.json({ conversation: serializeConversation(conversation, true) })
   } catch {
     console.error('Could not load owner conversation.')
     res.status(503).json({ error: 'Could not load the conversation. Please try again.' })
@@ -835,6 +863,19 @@ app.post('/api/conversations/:conversationId/summary', requireOwner, requireCsrf
   }
 })
 
+app.post('/api/conversations/:conversationId/messages/:messageId/retry-email', requireOwner, requireCsrf, ownerConversationLimiter, requireDatabase, async (req, res) => {
+  const { conversationId, messageId } = req.params
+  if (![conversationId, messageId].every(id => mongoose.isObjectIdOrHexString(id))) return res.sendStatus(404)
+  try {
+    const shop = await Shop.findOne({ ownerId: req.session.ownerId, 'conversations._id': conversationId })
+    const conversation = shop?.conversations.id(conversationId)
+    const message = conversation?.messages.id(messageId)
+    if (!message || message.sender !== 'owner') return res.sendStatus(404)
+    if (deliveryView(message).canRetryEmail) await deliver(shop, conversation, message, app.locals.mailTransport)
+    res.json({ conversation: serializeConversation(conversation, true) })
+  } catch { res.status(503).json({ error: 'Could not retry email. Refresh to check delivery.' }) }
+})
+
 app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsrf, ownerConversationLimiter, requireDatabase, async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.conversationId)) return res.status(404).json({ error: 'Conversation not found.' })
   const text = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
@@ -844,7 +885,9 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
     const conversationId = new mongoose.Types.ObjectId(req.params.conversationId)
-    const message = { sender: 'owner', text, idempotencyKey, createdAt: new Date() }
+    const verified = !!ownerShop.conversations.id(conversationId)?.verifiedAt
+    const message = { sender: 'owner', text, idempotencyKey, createdAt: new Date(),
+      ...(verified ? { emailStatus: 'pending', emailShopName: ownerShop.shopName } : {}) }
     const shop = await Shop.findOneAndUpdate(
       {
         _id: ownerShop._id,
@@ -862,10 +905,78 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
         return res.status(404).json({ error: 'Conversation not found in your shop.' })
       }
     }
-    res.json({ conversation: serializeConversation(conversation) })
+    if (shop && verified) {
+      const saved = conversation.messages.find(item => item.idempotencyKey === idempotencyKey)
+      try { await deliver(ownerShop, conversation, saved, app.locals.mailTransport) }
+      catch { /* Reply already saved. Pending attempts can be recovered independently. */ }
+    }
+    res.json({ conversation: serializeConversation(conversation, true) })
   } catch {
     console.error('Could not save owner conversation message.')
     res.status(503).json({ error: 'Could not send the message. Please try again.' })
+  }
+})
+
+const ownerAlertLimiter = rateLimit({
+  windowMs: 15 * 60_000, limit: 8, standardHeaders: 'draft-8', legacyHeaders: false,
+  keyGenerator: req => String(req.session.ownerId),
+  message: { error: 'Too many verification attempts. Try again in 15 minutes.' },
+})
+
+app.get('/api/notifications/email', requireOwner, requireDatabase, async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  try {
+    res.json({ state: await alertSettings(req.session) })
+  } catch { res.status(503).json({ error: 'Could not load email settings.' }) }
+})
+
+app.post('/api/notifications/email/code', requireOwner, requireCsrf, ownerAlertLimiter, requireDatabase, async (req, res) => {
+  try {
+    const sent = await requestAlertCode(req.session, app.locals.mailTransport)
+    if (!sent) return res.status(409).json({ error: 'Refresh the dashboard to check your email settings.' })
+    res.json({ state: 'pending' })
+  } catch { res.status(503).json({ error: 'Could not send a verification code. Check your email setup and try again.' }) }
+})
+
+app.post('/api/notifications/email/verify', requireOwner, requireCsrf, ownerAlertLimiter, requireDatabase, async (req, res) => {
+  try {
+    if (!await verifyAlertCode(req.session, req.body?.code)) return res.status(400).json({ error: 'Invalid or expired code. Use the latest code.' })
+    res.json({ state: 'enabled' })
+  } catch { res.status(503).json({ error: 'Could not verify email. Please try again.' }) }
+})
+
+app.delete('/api/notifications/email', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  try {
+    await Shop.updateOne({ ownerId: req.session.ownerId }, { $unset: { ownerAlert: 1 } })
+    res.json({ state: 'off' })
+  } catch { res.status(503).json({ error: 'Could not turn off email alerts.' }) }
+})
+
+app.get('/api/notifications', requireOwner, requireDatabase, async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  try {
+    const shop = await Shop.findOne({ ownerId: req.session.ownerId }).select('ownerNotifications').lean()
+    const notifications = (shop?.ownerNotifications || []).map(({ _id, kind, createdAt, readAt }) => ({
+      id: _id.toString(), kind, createdAt, read: Boolean(readAt),
+    })).reverse()
+    res.json({ unreadCount: notifications.filter(item => !item.read).length, notifications })
+  } catch {
+    res.status(503).json({ error: 'Could not load notifications.' })
+  }
+})
+
+app.patch('/api/notifications/:id/read', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  const { id } = req.params
+  if (!mongoose.isObjectIdOrHexString(id)) return res.sendStatus(404)
+  try {
+    const scope = { ownerId: req.session.ownerId, 'ownerNotifications._id': id }
+    const result = await Shop.updateOne(scope, {
+      $set: { 'ownerNotifications.$[notice].readAt': new Date() },
+    }, { arrayFilters: [{ 'notice._id': id, 'notice.readAt': null }], timestamps: false })
+    if (!result.matchedCount) return res.sendStatus(404)
+    res.sendStatus(204)
+  } catch {
+    res.status(503).json({ error: 'Could not mark notification as read.' })
   }
 })
 
@@ -878,6 +989,7 @@ app.get('/api/appointment-requests', requireOwner, requireDatabase, async (req, 
       timezone: item.timezone, name: item.name, phone: item.phone,
       status: item.status, createdAt: item.createdAt, statusUpdatedAt: item.statusUpdatedAt,
       availabilityManaged: Boolean(item.availabilityManaged),
+      ...notificationView(item),
     })).sort((a, b) => new Date(a.preferredAt) - new Date(b.preferredAt))
     res.json({ requests })
   } catch {
@@ -890,6 +1002,19 @@ app.post('/api/appointment-requests', requireOwner, requireCsrf, assistedAppoint
   return submitAppointmentRequest(req, res, {
     ownerId: req.session.ownerId, appointmentRequestsEnabled: true, availabilityEnabled: true,
   }, { assisted: true })
+})
+
+app.post('/api/appointment-requests/:requestId/retry-email', requireOwner, requireCsrf, assistedAppointmentLimiter, requireDatabase, async (req, res) => {
+  const { requestId } = req.params
+  if (!mongoose.isObjectIdOrHexString(requestId)) return res.sendStatus(404)
+  try {
+    const shop = await Shop.findOne({ ownerId: req.session.ownerId, 'appointmentRequests._id': requestId })
+      .select('shopName publicWidgetId appointmentRequests')
+    const item = shop?.appointmentRequests.id(requestId)
+    if (!item) return res.sendStatus(404)
+    if (notificationView(item).canRetryEmail) await notifyDecision(shop, item, app.locals.mailTransport)
+    res.json({ request: notificationView(item) })
+  } catch { res.status(503).json({ error: 'Could not check email delivery. Refresh to see its status.' }) }
 })
 
 app.patch('/api/appointment-requests/:requestId/status', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
@@ -930,12 +1055,71 @@ app.patch('/api/appointment-requests/:requestId/status', requireOwner, requireCs
     )
     const item = shop?.appointmentRequests.find((requestItem) => requestItem._id.toString() === requestId)
     if (!item) return res.status(409).json({ error: status === 'Confirmed' && currentRequest.availabilityManaged ? 'This slot is no longer available or the schedule changed. The request remains Pending.' : 'This request is no longer pending or its requested time has passed. Refresh to see its latest status.' })
-    res.json({ request: { id: item._id.toString(), status: item.status, statusUpdatedAt: item.statusUpdatedAt } })
+    // The decision and any reservation have already committed.
+    await notifyDecision(ownerShop, item, app.locals.mailTransport).catch(() => {})
+    res.json({ request: { id: item._id.toString(), status: item.status, statusUpdatedAt: item.statusUpdatedAt, ...notificationView(item) } })
   } catch {
     console.error('Could not save appointment request decision.')
     res.status(503).json({ error: 'Could not save the appointment decision. Please try again.' })
   }
 })
+
+const leadReviewLimiter = rateLimit({
+  windowMs: 60_000, limit: 10, keyGenerator: req => req.session.ownerId,
+  message: { error: 'Please wait a minute before generating more suggestions.' },
+})
+
+async function prepareLeadReview(req, res, next) {
+  res.set('Cache-Control', 'no-store')
+  const { leadId } = req.params
+  if (!mongoose.isObjectIdOrHexString(leadId)) return res.status(404).json({ error: 'Callback not found.' })
+  try {
+    const excerpt = await loadCallbackExcerpt(req.session.ownerId, new mongoose.Types.ObjectId(leadId))
+    if (excerpt === null) return res.status(404).json({ error: 'Callback not found.' })
+    res.locals.excerpt = excerpt
+    next()
+  } catch {
+    res.status(503).json({ error: 'Could not load the callback message.' })
+  }
+}
+
+app.get('/api/leads/:leadId/review', requireOwner, requireDatabase, prepareLeadReview, (req, res) => {
+  res.json({ excerpt: res.locals.excerpt })
+})
+
+const leadGeneration = [requireOwner, requireCsrf, leadReviewLimiter, requireDatabase, prepareLeadReview]
+app.post('/api/leads/:leadId/review', ...leadGeneration, (req, res) => generateLeadText(req, res, false))
+app.post('/api/leads/:leadId/follow-up', ...leadGeneration, (req, res) => generateLeadText(req, res, true))
+
+async function generateLeadText(req, res, drafting) {
+  const input = LeadReview.safeParse(req.body)
+  if (!input.success || !validLeadEdit(res.locals.excerpt, input.data.excerpt)) {
+    return res.status(400).json({ error: 'Replace private details with [redacted] and approve the reviewed excerpt.' })
+  }
+  const { excerpt } = input.data
+  const field = drafting ? 'draft' : 'suggestion'
+  if (!/\p{L}/u.test(excerpt.replaceAll('[redacted]', ''))) return res.json({ [field]: null })
+  const trace = { stage: 'model_setup' }
+  const started = Date.now()
+  try {
+    const { apiKey, modelName } = readOwnerAgentConfiguration()
+    if (!apiKey) return res.status(503).json({ error: 'Gemini is not configured for lead review.' })
+    const model = new ChatGoogleGenerativeAI({ apiKey, model: modelName, temperature: 0, maxOutputTokens: 384, maxRetries: 0 })
+    // An explicit owner review can wait longer than an interactive chat turn.
+    const reviewTimeoutMs = 12_000
+    const generate = drafting ? draftFollowUp : suggestLead
+    res.json({ [field]: await generate(model, excerpt, reviewTimeoutMs, trace) })
+  } catch (error) {
+    if (process.env.NODE_ENV !== 'production') {
+      const status = error?.status ?? error?.response?.status
+      console.warn('[shopreply.lead_review]', JSON.stringify({
+        stage: trace.stage, elapsedMs: Date.now() - started, timedOut: Boolean(trace.timedOut),
+        httpStatus: Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined,
+      }))
+    }
+    res.status(503).json({ error: drafting ? 'Could not generate a follow-up draft. Please try again.' : 'Could not generate a verified suggestion. Please try again.' })
+  }
+}
 
 app.patch('/api/leads/:leadId/status', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
   const { leadId } = req.params
@@ -1238,6 +1422,12 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
   const idempotencyKey = privatePreview ? `preview:${createHash('sha256').update(requestKey).digest('hex')}` : requestKey
 
   try {
+    let invitation
+    if (!privatePreview && type === 'human_handoff' && req.body.emailConsent === true) {
+      const address = z.string().trim().max(254).email().safeParse(req.body.email)
+      if (!address.success) return res.status(400).json({ error: 'Enter a valid email address for replies.' })
+      invitation = verification(address.data)
+    }
     const leadId = new mongoose.Types.ObjectId()
     const conversationId = type === 'human_handoff' ? new mongoose.Types.ObjectId() : null
     const tokenHash = type === 'human_handoff' ? hashConversationToken(privatePreview ? randomBytes(32).toString('hex') : conversationToken) : ''
@@ -1255,13 +1445,17 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
       _id: conversationId,
       leadId,
       tokenHash,
+      ...invitation?.fields,
       messages: [{ sender: 'visitor', text: question.trim(), idempotencyKey, createdAt: new Date() }],
     } : null
     const query = { ...scope, leads: { $not: { $elemMatch: { idempotencyKey } } } }
-    const additions = { leads: lead, ...(conversation ? { conversations: conversation } : {}) }
+    const additions = {
+      leads: lead, ...(conversation ? { conversations: conversation } : {}),
+      ownerNotifications: conversation ? { _id: conversationId, kind: 'conversation' } : { _id: leadId, kind: 'callback' },
+    }
     const shop = await Shop.findOneAndUpdate(query, {
       $push: additions,
-    }, { returnDocument: 'after', runValidators: true, projection: { _id: 1 } })
+    }, { returnDocument: 'after', runValidators: true, projection: { _id: 1, 'ownerAlert.email': 1, 'ownerAlert.verifiedAt': 1 } })
     if (!shop) {
       const duplicateScope = privatePreview ? scope : { publicWidgetId: scope.publicWidgetId }
       const duplicateShop = await Shop.findOne({ ...duplicateScope, 'leads.idempotencyKey': idempotencyKey }).select('leads conversations')
@@ -1278,12 +1472,28 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
       }
       return res.status(404).json({ error: privatePreview ? 'Your shop is unavailable. Reload the preview and try again.' : publicWidgetUnavailable })
     }
-    res.status(201).json({ success: true, ...(conversation ? { conversationId: conversationId.toString() } : {}) })
+    // Only the winner of the atomic insert gets here. Never replay mail on a retry.
+    if (conversation && shop.ownerAlert?.verifiedAt) {
+      void sendOwnerAlert(shop.ownerAlert, conversationId, app.locals.mailTransport)
+        .catch(() => console.warn('Owner conversation alert could not be sent.'))
+    }
+    const emailVerification = invitation && await invite(scope.publicWidgetId, conversationId, invitation, app.locals.mailTransport)
+    res.status(201).json({ success: true, emailVerification, ...(conversation ? { conversationId: conversationId.toString() } : {}) })
   } catch {
     console.error('Could not save contact request.')
     res.status(503).json({ error: 'Could not save your request. Please try again.' })
   }
 }
+
+app.post('/api/public/widgets/:widgetId/conversations/:conversationId/verify-email', publicConversationLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, conversationId } = req.params
+  const token = req.get('X-Conversation-Token') || ''
+  try {
+    if (widgetIdPattern.test(widgetId) && mongoose.isObjectIdOrHexString(conversationId) && /^[a-f0-9]{64}$/.test(token)
+      && await verify(widgetId, conversationId, token)) return res.sendStatus(204)
+    res.sendStatus(404)
+  } catch { res.sendStatus(503) }
+})
 
 app.get('/api/public/widgets/:widgetId/conversations/:conversationId', publicConversationLimiter, requireDatabase, async (req, res) => {
   const { widgetId, conversationId } = req.params
@@ -1295,7 +1505,7 @@ app.get('/api/public/widgets/:widgetId/conversations/:conversationId', publicCon
     const shop = await Shop.findOne({
       publicWidgetId: widgetId,
       widgetEnabled: true,
-      conversations: { $elemMatch: { _id: conversationId, tokenHash: hashConversationToken(token) } },
+      conversations: { $elemMatch: { _id: conversationId, ...visitorAccess(hashConversationToken(token)) } },
     }).select('conversations')
     const conversation = shop?.conversations.find((item) => item._id.toString() === conversationId)
     if (!conversation) return res.status(404).json({ error: 'Conversation not found.' })
@@ -1324,7 +1534,7 @@ app.post('/api/public/widgets/:widgetId/conversations/:conversationId/messages',
       {
         publicWidgetId: widgetId,
         widgetEnabled: true,
-        conversations: { $elemMatch: { _id: conversationId, tokenHash, messages: { $not: { $elemMatch: { idempotencyKey } } } } },
+        conversations: { $elemMatch: { _id: conversationId, ...visitorAccess(tokenHash), messages: { $not: { $elemMatch: { idempotencyKey } } } } },
       },
       { $push: { 'conversations.$.messages': message } },
       { returnDocument: 'after', runValidators: true, projection: { conversations: 1 } },
@@ -1334,7 +1544,7 @@ app.post('/api/public/widgets/:widgetId/conversations/:conversationId/messages',
       const duplicateShop = await Shop.findOne({
         publicWidgetId: widgetId,
         widgetEnabled: true,
-        conversations: { $elemMatch: { _id: conversationId, tokenHash } },
+        conversations: { $elemMatch: { _id: conversationId, ...visitorAccess(tokenHash) } },
       }).select('conversations')
       conversation = duplicateShop?.conversations.find((item) => item._id.equals(conversationId))
       if (!conversation || !conversation.messages.some((item) => item.idempotencyKey === idempotencyKey)) {
@@ -1348,10 +1558,17 @@ app.post('/api/public/widgets/:widgetId/conversations/:conversationId/messages',
   }
 })
 
-function appointmentTokenHash(widgetId, token) {
-  if (typeof token !== 'string' || !/^[a-f0-9]{64}$/.test(token)) return null
-  return createHash('sha256').update(`appointment:${widgetId}:${token}`).digest('hex')
-}
+app.post('/api/public/widgets/:widgetId/appointment-requests/:requestId/verify-email', appointmentStatusLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, requestId } = req.params
+  const token = req.body?.token
+  res.set('Cache-Control', 'no-store')
+  try {
+    if (widgetIdPattern.test(widgetId) && mongoose.isObjectIdOrHexString(requestId)
+      && typeof token === 'string' && /^[a-f0-9]{64}$/.test(token)
+      && await verifyAppointmentEmail(widgetId, requestId, token, app.locals.mailTransport)) return res.sendStatus(204)
+    res.sendStatus(404)
+  } catch { res.sendStatus(503) }
+})
 
 // Use a body-only lookup so access logs never need to contain a bearer credential.
 app.post('/api/public/appointment-status', (req, res, next) => {
@@ -1415,16 +1632,31 @@ async function submitAppointmentRequest(req, res, scope, { assisted = false } = 
   const withLink = !assisted && req.body.statusToken !== undefined
   const statusTokenHash = withLink && appointmentTokenHash(scope.publicWidgetId, req.body.statusToken)
   if (withLink && !statusTokenHash) return res.status(400).json({ error: 'The request could not be verified. Please try again.' })
+  const optIn = !assisted && req.body.emailConsent === true
+  const address = optIn && z.string().trim().max(254).email().safeParse(req.body.email)
+  if (optIn && (!withLink || !address.success)) return res.status(400).json({ error: 'Check your email address and appointment status link.' })
   try {
     const shop = await Shop.findOne(scope).select('timezone availabilityEnabled availabilityServiceName weeklyWorkingHours reservedSlots')
     if (!shop || !isValidTimeZone(shop.timezone)) {
       return res.status(404).json({ error: assisted ? 'Appointment requests are unavailable for this shop.' : publicWidgetUnavailable })
     }
+    const tokenMatches = [{ statusTokenHash }, { submissionTokenHash: statusTokenHash }]
     const duplicateQuery = {
       _id: shop._id, ...scope,
-      appointmentRequests: { $elemMatch: { idempotencyKey, ...(withLink && { statusTokenHash }) } },
+      appointmentRequests: { $elemMatch: { idempotencyKey, ...(withLink && { $or: tokenMatches }) } },
     }
-    if ((assisted || withLink) && await Shop.exists(duplicateQuery)) return res.status(200).json({ success: true })
+    async function returnDuplicate() {
+      const saved = await Shop.findOne(duplicateQuery, { 'appointmentRequests.$': 1 })
+      const item = saved?.appointmentRequests[0]
+      if (!item) return false
+      // A retry key alone never authorizes disclosure of a private receipt.
+      if (withLink && item.submissionTokenHash && item.submissionTokenHash === statusTokenHash) {
+        res.set('Cache-Control', 'no-store')
+        res.json({ success: true, statusToken: receiptToken(scope.publicWidgetId, item), emailVerification: 'existing' })
+      } else res.json({ success: true })
+      return true
+    }
+    if ((assisted || withLink) && await returnDuplicate()) return
     if (assisted && (timezone !== shop.timezone || service.trim() !== shop.availabilityServiceName)) {
       return res.status(409).json({ error: 'The shop service or timezone changed. Check availability again.' })
     }
@@ -1444,6 +1676,12 @@ async function submitAppointmentRequest(req, res, scope, { assisted = false } = 
       preferredAt = parseFutureAppointment(date, time, shop.timezone)
       if (!preferredAt) return res.status(400).json({ error: 'Choose a valid future date and time in the shop’s timezone.' })
     }
+    const appointmentId = new mongoose.Types.ObjectId()
+    let notification
+    if (optIn) {
+      try { notification = prepareNotification(scope.publicWidgetId, appointmentId, address.data, statusTokenHash) }
+      catch { /* Missing mail settings must not block a request. */ }
+    }
     const updatedShop = await Shop.findOneAndUpdate({
       _id: shop._id, ...scope,
       ...(assisted && { availabilityServiceName: service.trim(), $expr: { $lt: ['$$NOW', preferredAt] } }),
@@ -1453,17 +1691,23 @@ async function submitAppointmentRequest(req, res, scope, { assisted = false } = 
         weeklyWorkingHours: { $elemMatch: { dayOfWeek: scheduleSlot.dayOfWeek, enabled: true, startTime: { $lte: scheduleSlot.time }, endTime: { $gte: scheduleSlot.endTime } } },
         reservedSlots: { $not: { $elemMatch: { slotStart: preferredAt } } },
       }),
-      appointmentRequests: { $not: { $elemMatch: withLink ? { $or: [{ idempotencyKey }, { statusTokenHash }] } : { idempotencyKey } } },
-    }, { $push: { appointmentRequests: {
+      appointmentRequests: { $not: { $elemMatch: withLink ? { $or: [{ idempotencyKey }, ...tokenMatches] } : { idempotencyKey } } },
+    }, { $push: { ownerNotifications: { _id: appointmentId, kind: 'appointment' }, appointmentRequests: {
+      _id: appointmentId,
       service: service.trim(), preferredAt, timezone: shop.timezone,
       name: name.trim(), phone: phone.trim(), status: 'Pending', availabilityManaged, idempotencyKey,
       ...(withLink && { statusTokenHash }),
+      ...notification?.fields,
     } } }, { returnDocument: 'after', runValidators: true, projection: { _id: 1 } })
     if (!updatedShop) {
-      const duplicate = await Shop.exists(duplicateQuery)
-      if (duplicate) return res.status(200).json({ success: true })
+      if (await returnDuplicate()) return
       if (assisted) return res.status(409).json({ error: 'That time is no longer available. Check availability again.' })
       return res.status(404).json({ error: publicWidgetUnavailable })
+    }
+    if (optIn) {
+      res.set('Cache-Control', 'no-store')
+      const emailVerification = notification ? await notification.invite(app.locals.mailTransport) : 'failed'
+      return res.status(201).json({ success: true, emailVerification, statusToken: notification?.statusToken })
     }
     res.status(201).json({ success: true })
   } catch {
@@ -1501,8 +1745,13 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
     const publishedSources = shop.knowledgeSources
       .filter((source) => source.published && source.publishedContent)
       .map((source) => ({ published: true, publishedContent: source.publishedContent }))
-    const answer = faqAnswer !== noKnowledgeAnswer ? faqAnswer : findPublishedKnowledgeAnswer(question, publishedSources) || noKnowledgeAnswer
-    res.json({ shopName: shop.shopName, answer })
+    let answer = faqAnswer !== noKnowledgeAnswer ? faqAnswer : findPublishedKnowledgeAnswer(question, publishedSources)
+    if (!answer && req.body.installTest === true) {
+      answer = await widgetPilot(widgetId, question, publishedSources, readOwnerAgentConfiguration())
+    } else if (!answer && process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
+      pilotReason('missing_install_marker')
+    }
+    res.json({ shopName: shop.shopName, answer: answer || noKnowledgeAnswer })
   } catch (error) {
     console.error('Could not answer public widget question:', error.message)
     res.status(503).json({ error: publicWidgetUnavailable })

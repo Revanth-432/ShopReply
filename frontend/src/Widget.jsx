@@ -1,3 +1,4 @@
+import { VisitorConversation } from './VisitorConversation.jsx'
 import { useEffect, useRef, useState } from 'react'
 import AppointmentRequestForm from './AppointmentRequestForm.jsx'
 import { AppointmentReceipt } from './AppointmentStatus.jsx'
@@ -29,13 +30,9 @@ export default function Widget({ widgetId }) {
   const [handoffQuestion, setHandoffQuestion] = useState('')
   const idempotencyKey = useRef('')
   const handoffToken = useRef('')
-  const messageIdempotencyKey = useRef('')
   const [conversation, setConversation] = useState(null)
-  const [conversationMessages, setConversationMessages] = useState([])
-  const [conversationLoading, setConversationLoading] = useState(false)
-  const [conversationSending, setConversationSending] = useState(false)
-  const [conversationText, setConversationText] = useState('')
-  const [conversationError, setConversationError] = useState('')
+  const [email, setEmail] = useState('')
+  const [emailConsent, setEmailConsent] = useState(false)
   const appointmentAttempt = useRef(null)
   const [showAppointmentForm, setShowAppointmentForm] = useState(false)
   const [appointmentService, setAppointmentService] = useState('')
@@ -49,26 +46,9 @@ export default function Widget({ widgetId }) {
   const [appointmentConsent, setAppointmentConsent] = useState(false)
   const [appointmentError, setAppointmentError] = useState('')
   const [statusLink, setStatusLink] = useState('')
+  const [appointmentEmail, setAppointmentEmail] = useState({ enabled: false, address: '' })
+  const [verificationNote, setVerificationNote] = useState('')
   const [appointmentBusy, setAppointmentBusy] = useState(false)
-
-  async function loadConversation(target = conversation) {
-    if (!target) return
-    setConversationLoading(true)
-    setConversationError('')
-    try {
-      const response = await fetch(`/api/public/widgets/${widgetId}/conversations/${target.id}`, {
-        credentials: 'omit',
-        headers: { 'X-Conversation-Token': target.token },
-      })
-      const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.error || 'Could not refresh the conversation.')
-      setConversationMessages(payload.messages || [])
-    } catch (loadError) {
-      setConversationError(loadError.message)
-    } finally {
-      setConversationLoading(false)
-    }
-  }
 
   function newVisitorToken() {
     const bytes = new Uint8Array(32)
@@ -142,7 +122,7 @@ export default function Widget({ widgetId }) {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: submitted }),
+        body: JSON.stringify({ question: submitted, ...(window.location.hash === '#install-test' ? { installTest: true } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'This chat is unavailable right now.')
@@ -168,7 +148,7 @@ export default function Widget({ widgetId }) {
       const response = await fetch(`/api/public/widgets/${widgetId}/callback-requests`, {
         method: 'POST', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey.current },
-        body: JSON.stringify({ name: callbackName, phone: callbackPhone, message: callbackMessage, consent: callbackConsent, ...(handoffMode ? { type: 'human_handoff', question: handoffQuestion, conversationToken: handoffToken.current } : {}) }),
+        body: JSON.stringify({ name: callbackName, phone: callbackPhone, message: callbackMessage, consent: callbackConsent, ...(handoffMode ? { type: 'human_handoff', question: handoffQuestion, conversationToken: handoffToken.current, ...(emailConsent ? { email, emailConsent } : {}) } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'Could not submit your request.')
@@ -176,8 +156,11 @@ export default function Widget({ widgetId }) {
       if (handoffMode && payload.conversationId) {
         const acceptedConversation = { id: payload.conversationId, token: handoffToken.current }
         setConversation(acceptedConversation)
-        setConversationMessages([])
-        loadConversation(acceptedConversation)
+        if (payload.emailVerification) setCallbackState(current => current + (payload.emailVerification === 'pending'
+          ? ' Check your email and confirm within 15 minutes to receive future replies.'
+          : ' Email verification could not be sent. You can still chat here.'))
+        setEmail('')
+        setEmailConsent(false)
       }
       setCallbackName(''); setCallbackPhone(''); setCallbackMessage(''); setCallbackConsent(false)
       setShowCallbackForm(false)
@@ -189,31 +172,6 @@ export default function Widget({ widgetId }) {
       setCallbackError(submitError.message)
     } finally {
       setCallbackBusy(false)
-    }
-  }
-
-  async function submitConversationMessage(event) {
-    event.preventDefault()
-    const text = conversationText.trim()
-    if (!text || conversationSending || !conversation) return
-    if (!messageIdempotencyKey.current) messageIdempotencyKey.current = crypto.randomUUID()
-    setConversationSending(true)
-    setConversationError('')
-    try {
-      const response = await fetch(`/api/public/widgets/${widgetId}/conversations/${conversation.id}/messages`, {
-        method: 'POST', credentials: 'omit',
-        headers: { 'Content-Type': 'application/json', 'X-Conversation-Token': conversation.token, 'Idempotency-Key': messageIdempotencyKey.current },
-        body: JSON.stringify({ text }),
-      })
-      const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.error || 'Could not send your message.')
-      setConversationMessages(payload.messages || [])
-      setConversationText('')
-      messageIdempotencyKey.current = ''
-    } catch (sendError) {
-      setConversationError(sendError.message)
-    } finally {
-      setConversationSending(false)
     }
   }
 
@@ -229,11 +187,19 @@ export default function Widget({ widgetId }) {
       const response = await fetch(`/api/public/widgets/${widgetId}/appointment-requests`, {
         method: 'POST', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
-        body: JSON.stringify({ service: appointmentAvailability ? availabilityServiceName : appointmentService, date: appointmentDate, time: appointmentTime, ...(appointmentAvailability ? { slotStart: appointmentSlot } : {}), name: appointmentName, phone: appointmentPhone, consent: appointmentConsent, statusToken }),
+        body: JSON.stringify({ service: appointmentAvailability ? availabilityServiceName : appointmentService, date: appointmentDate, time: appointmentTime, ...(appointmentAvailability ? { slotStart: appointmentSlot } : {}), name: appointmentName, phone: appointmentPhone, consent: appointmentConsent, statusToken,
+          ...(appointmentEmail.enabled && { email: appointmentEmail.address, emailConsent: true }),
+        }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok || payload.success !== true) throw new Error(payload.error || 'Could not send your appointment request.')
-      setStatusLink(`${window.location.origin}/appointment-status#${widgetId}.${statusToken}`)
+      setStatusLink(`${window.location.origin}/appointment-status#${widgetId}.${payload.statusToken || statusToken}`)
+      setVerificationNote({
+        pending: 'Check your email and confirm within 15 minutes to receive the decision.',
+        existing: 'Use the original verification email if you received one. Keep the status link.',
+        failed: 'Could not send verification. Keep the status link to check the decision.',
+      }[payload.emailVerification] || '')
+      setAppointmentEmail({ enabled: false, address: '' })
       setShowAppointmentForm(false)
       setAppointmentService(''); setAppointmentDate(''); setAppointmentTime(''); setAppointmentSlot(''); setAppointmentName(''); setAppointmentPhone(''); setAppointmentConsent(false)
       appointmentAttempt.current = null
@@ -259,27 +225,25 @@ export default function Widget({ widgetId }) {
           </div>
           {callbackEnabled && <div className="public-callback-area">
             {callbackState && <p className="public-callback-success" role="status">{callbackState}</p>}
-            {conversation && <section className="visitor-conversation" aria-label="Conversation with the shop">
-              <div className="visitor-conversation-heading"><strong>Conversation with the shop</strong><button type="button" onClick={() => loadConversation()} disabled={conversationLoading}>{conversationLoading ? 'Refreshing…' : 'Refresh'}</button></div>
-              {conversationError && <p className="public-callback-error" role="alert">{conversationError}</p>}
-              <div className="visitor-conversation-messages" aria-live="polite">{conversationMessages.map((message) => <div className={`visitor-conversation-message ${message.sender}`} key={message.id}><span>{message.sender === 'owner' ? 'Shop' : 'You'}</span><p>{message.text}</p></div>)}{conversationLoading && conversationMessages.length === 0 && <p className="widget-note">Loading conversation…</p>}</div>
-              <form className="visitor-conversation-form" onSubmit={submitConversationMessage}><label className="visually-hidden" htmlFor="visitor-reply">Your reply</label><textarea id="visitor-reply" maxLength={2000} rows={2} value={conversationText} onChange={(event) => setConversationText(event.target.value)} placeholder="Write a reply…" disabled={conversationSending} /><button type="submit" disabled={!conversationText.trim() || conversationSending}>{conversationSending ? 'Sending…' : 'Send'}</button></form>
-            </section>}
+            {conversation && <VisitorConversation widgetId={widgetId} conversation={conversation} />}
             {!showCallbackForm ? <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(false); setShowCallbackForm(true) }}>Request a callback</button> : <ContactRequestForm
+              emailOption={handoffMode && { email, setEmail, emailConsent, setEmailConsent }}
               handoff={handoffMode} busy={callbackBusy} error={callbackError} onSubmit={submitCallback}
               fields={{
                 name: { value: callbackName, set: setCallbackName }, phone: { value: callbackPhone, set: setCallbackPhone },
                 question: { value: handoffQuestion, set: setHandoffQuestion }, message: { value: callbackMessage, set: setCallbackMessage },
                 consent: { value: callbackConsent, set: setCallbackConsent },
               }}
-              onCancel={() => { setShowCallbackForm(false); setHandoffMode(false); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = '' }} />}
+              onCancel={() => { setEmail(''); setEmailConsent(false); setShowCallbackForm(false); setHandoffMode(false); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = '' }} />}
           </div>}
           {appointmentEnabled && <div className="public-callback-area">
             {statusLink && <AppointmentReceipt link={statusLink} />}
+            {statusLink && verificationNote && <p role="status">{verificationNote}</p>}
             {!showAppointmentForm ? <button className="public-callback-trigger" type="button" onClick={() => { setStatusLink(''); setShowAppointmentForm(true) }}>Request an appointment</button> : <AppointmentRequestForm
               timezone={shopTimezone} name={appointmentName} setName={setAppointmentName} phone={appointmentPhone} setPhone={setAppointmentPhone}
               consent={appointmentConsent} setConsent={setAppointmentConsent} error={appointmentError} busy={appointmentBusy}
-              onCancel={() => setShowAppointmentForm(false)} onSubmit={submitAppointment}>
+              emailOption={{ ...appointmentEmail, set: setAppointmentEmail }}
+              onCancel={() => { setAppointmentEmail({ enabled: false, address: '' }); setShowAppointmentForm(false) }} onSubmit={submitAppointment}>
               {appointmentAvailability ? <p>Service: {availabilityServiceName} · 30 minutes</p> : <label>Requested service<input maxLength={120} required value={appointmentService} onChange={(event) => setAppointmentService(event.target.value)} /></label>}
               <label>Preferred date<input type="date" required value={appointmentDate} onChange={(event) => { setAppointmentDate(event.target.value); setAppointmentSlot(''); setAppointmentTime('') }} /></label>
               {appointmentAvailability ? <label>Available time ({shopTimezone})<select required value={appointmentSlot} onChange={(event) => setAppointmentSlot(event.target.value)} disabled={!appointmentDate || slotsLoading}><option value="">{slotsLoading ? 'Loading times…' : availableSlots.length ? 'Choose a time' : 'No available times'}</option>{availableSlots.map((slot) => <option value={slot.slotStart} key={slot.slotStart}>{slot.time}</option>)}</select></label> : <label>Preferred time ({shopTimezone})<input type="time" required value={appointmentTime} onChange={(event) => setAppointmentTime(event.target.value)} /></label>}

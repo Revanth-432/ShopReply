@@ -7,6 +7,33 @@ ShopReply is a JavaScript/JSX React frontend with a local Express API. Owners si
 - Node.js 20.19+ or 22.12+
 - A MongoDB Atlas connection string
 
+## Run the ShopReply demo
+
+After installing dependencies in both folders, open **three PowerShell terminals**. Run one row per terminal and leave all three running. Both Vite servers use the same `frontend` folder. The storefront loads the widget from the dashboard server, which proxies `/api` to the backend.
+
+| Terminal | Change directory | Start | Check |
+| --- | --- | --- | --- |
+| 1 · Backend | `cd D:\Projects\ShopReply\backend` | `npm run dev` | [API health · 3001](http://127.0.0.1:3001/api/health) should show a connected database |
+| 2 · Dashboard | `cd D:\Projects\ShopReply\frontend` | `npm run dev -- --port 5173 --strictPort` | [Owner dashboard · 5173](http://127.0.0.1:5173/) |
+| 3 · Storefront | `cd D:\Projects\ShopReply\frontend` | `npm run dev:demo -- --strictPort` | [Open install-test.html · 4174](http://127.0.0.1:4174/install-test.html) |
+
+Use the exact storefront URL above. Opening the same page on 5173 skips the pilot. `--strictPort` stops Vite from silently switching ports.
+
+**Backend settings** in `backend/.env` (placeholders only). Restart terminal 1 after configuration changes.
+
+- **Core demo** requires `MONGODB_URI=<Atlas connection string>`. Set `SESSION_SECRET=<long random secret>` to keep sessions stable across restarts. `PORT` defaults to 3001.
+- **Gemini pilot · local test only** requires `SHOPREPLY_WIDGET_PILOT_ENABLED=<true to opt in>`, `SHOPREPLY_WIDGET_PILOT_ID=<one fictional shop’s public widget ID>` and `SHOPREPLY_AGENT_GEMINI_API_KEY=<Gemini key>`. The model and timeout have defaults.
+- **Email · optional local test only** requires `SHOPREPLY_PUBLIC_URL=<dashboard origin>`, `SHOPREPLY_EMAIL_SECRET=<stable random secret of at least 32 characters>`, `SHOPREPLY_EMAIL_FROM=<verified sender>` and `RESEND_API_KEY=<sending key>`. A configured provider sends real mail. Use only a controlled inbox or leave email unchecked.
+
+**Before the timer starts**, use the fictional Haircut salon shop. Match its install snippet to the pilot ID, enable the widget, callbacks and appointments, and set the shop timezone. Publish a saved haircut FAQ and a **Parking** source containing “Complimentary parking is behind the building.” Refresh Knowledge Base and verify **Published**. Keep parking out of the FAQs.
+
+### Three-minute walkthrough
+
+1. **0:00–0:30 · Saved FAQ** — Open the storefront chat and ask the exact published haircut question. Compare the reply with the saved answer.
+2. **0:30–1:00 · Gemini parking** — Ask “Is there somewhere to leave my car?” Show the saved parking sentence and check terminal 1 for `gemini_invoked` followed by `matched`.
+3. **1:00–2:00 · Ask a person** — Ask an unsupported question such as “Do you repair umbrellas?” Choose **Ask a person**, review the question, enter fictional details and consent. Leave email unchecked. Submit, reply from **Leads → Open conversation**, then **Refresh** in the widget.
+4. **2:00–3:00 · Appointment status** — Request a future appointment with fictional details and consent. Copy **Check appointment status** and open it to show **Pending**. Confirm in **Appointment requests**, then reopen the original link to show **Confirmed**.
+
 ## Configure and run the backend
 
 In PowerShell, open the first terminal:
@@ -149,6 +176,20 @@ Callback requests are separate from FAQ answering. In **Embed widget**, explicit
 
 When the public widget returns its standard FAQ fallback and callback requests are enabled, visitors can choose **Ask a person**. The existing request form opens with only their latest unanswered question prefilled; the visitor can edit it and must consent to share that question and their contact details before sending. The public response contains no contact details or question text. On the owner’s **Leads** page these are marked **Needs human help** and show the reviewed question. They are New leads and use the same manual status flow.
 
+### Owner notifications
+
+The dashboard bell lists new callback requests, **Ask a person** conversations and appointment requests, newest first. The count refreshes every 30 seconds while the dashboard is visible, when you return to the tab and when you open the bell. Previews show only the type and time. Existing records are not backfilled.
+
+To check locally, submit one of each request in a fictional shop. Verify that the unread count rises by three. Choose **Mark read** on one notification and reload. Open the others and check that the corresponding conversation or request gets selected. Lead and appointment statuses should remain unchanged. Sign in as another owner to check that the first shop’s notifications are absent.
+
+### Optional owner email alerts
+
+Use the existing Resend sender, API key, stable email secret and dashboard origin described in **Configure Resend** below. Alerts start off. Open the dashboard bell → **Email alerts for Ask a person** → **Send verification code**. Enter the eight-digit code sent to your sign-in address within 15 minutes and choose **Verify and enable alerts**. Use **Turn off alerts** to stop them. Enabling again requires a fresh code.
+
+Each new **Ask a person** conversation, including one submitted from the private preview, triggers at most one generic alert for the verified shop. The link opens the owner dashboard and requires sign-in. Open Leads to read the conversation. Follow-up messages, ordinary callbacks and appointments do not trigger this alert.
+
+Delivery is best effort. A failed or interrupted send does not replay when the visitor retries. The saved conversation and bell notification remain available. To check without sending mail, run `node --test backend/test/owner-alerts.test.js` with `SHOPREPLY_TEST_MONGODB_URI` pointing to a disposable test MongoDB. The test injects a fake inbox.
+
 ### Shared inbox browser checklist
 
 1. Use two isolated test owners with their own widgets enabled and callback requests turned on. Open Shop A’s install script on a signed-out storefront, ask a question that gets the fallback, choose **Ask a person**, review or edit the question, enter fictional contact details, check consent, and submit.
@@ -171,6 +212,46 @@ The summary uses the backend’s existing `SHOPREPLY_AGENT_GEMINI_API_KEY`, `SHO
 Appointment requests are independently controlled in **Embed widget**. Set a valid IANA timezone (for example `Asia/Kolkata`) and explicitly enable **Allow appointment requests**. For request-only shops, visitors can submit a preferred service, future date/time, name, phone, and consent as before. To offer actual availability, configure one staff member, your own service name, and weekly working hours on a fixed 30-minute grid, then enable **Use scheduled availability**. Each shop offers its own configured service; the public widget lists its future, unreserved slots in that shop’s timezone. The public availability response contains no customer data. Pending requests do not hold slots. New requests are **Pending** and are not bookings. An owner’s **Confirm** action reserves an enabled slot atomically with the status change; **Decline** never reserves it. If the schedule changes and a Pending slot no longer fits, it cannot be confirmed. Older decisions remain recorded decisions and are not converted into reservations. Appointment setup is optional and does not affect FAQ editing or publishing. No slot is confirmed automatically, and no notifications, reminders, or messages are sent.
 
 For a plain HTML page that tests only the generated scripts, open `http://127.0.0.1:4174/install-test.html`. Replace the two placeholder script tags in `frontend/public/install-test.html` with the install snippets copied for two separate owners. This page has no React, ID input, or owner login. Each script creates one keyboard-accessible launcher and does not duplicate its launcher if the same script tag is repeated. The widget stays on ShopReply’s origin inside an iframe, including on narrow screens. These are localhost demos only; production deployment is not included.
+
+### Optional Gemini pilot on install-test.html
+
+The pilot defaults to off. Use one dedicated fictional shop containing only test material. Do not assume the example ID in the HTML belongs to a test shop.
+
+1. Enable that shop's widget and callbacks. Publish a Knowledge Base source containing “Complimentary parking is behind the building.” Keep any matching FAQ unpublished for this check. Published PDF extracts work through the same approved text snapshot.
+2. Use that shop's install snippet in `frontend/public/install-test.html`. Leave one launcher active to avoid overlapping buttons.
+3. In a PowerShell terminal from the repo root, opt in for this backend process only. Replace the placeholder with the same single 32-character public widget ID. The existing `SHOPREPLY_AGENT_GEMINI_API_KEY`, `SHOPREPLY_AGENT_MODEL` and `SHOPREPLY_AGENT_TIMEOUT_MS` settings in `backend/.env` supply the provider configuration independently of the private agent switch.
+
+   ```powershell
+   cd backend
+   $env:SHOPREPLY_WIDGET_PILOT_ENABLED = 'true'
+   $env:SHOPREPLY_WIDGET_PILOT_ID = '<fictional-shop-widget-id>'
+   npm run dev
+   ```
+
+4. In two other terminals run `cd frontend` and then `npm run dev` in one and `npm run dev:demo` in the other. Open [the local install test](http://127.0.0.1:4174/install-test.html). Ask “Is there somewhere to leave my car?” and look for the exact saved parking sentence. Ask “Do you rent bicycles?” with no relevant evidence and check the fallback and **Ask a person**. The third supported test question is “Can I bring my dog?”.
+5. Stop the pilot backend and close its terminal. Starting normally in a new terminal leaves the pilot off with the default settings.
+
+Only those exact examples are eligible after published FAQ and local knowledge matching miss. The server sends its own preset text and up to 12 published passages of up to 420 characters from the newest 24 published sources. The browser marker is public and cannot authorize free-form input or select another pilot shop. The selector has no tools. It can choose an ID or return no match. Invalid output, missing configuration, a timeout, or exceeding six model attempts per minute per backend process keeps the usual fallback. Production mode disables the pilot.
+
+For automated checks set `SHOPREPLY_TEST_MONGODB_URI` to a disposable MongoDB instance and run `node --test backend/test/widget-pilot.test.js` from the root. The test mocks Gemini's HTTP response.
+
+### Review a callback lead
+
+1. Use a fictional shop with **Enable public widget** and **Allow callback requests** turned on. In its signed-out widget, choose **Request a callback**. Enter fictional details, consent and send “How much would it cost to book a guided tour for four people? Reference ABC.”
+2. In the owner dashboard, open **Leads → Review lead** on that callback. This action is separate from **Open conversation** for handoffs. Opening the review does not call Gemini.
+3. Review the first 240 characters of the redacted message. Replace “Reference ABC.” and any remaining private details with `[redacted]`. Editing clears approval. Cancel to discard the review or check the approval box and click **Generate suggestion**.
+4. Look for a pricing suggestion and a relevant missing detail such as the preferred date. The suggestion is advisory. Closing it leaves the lead and its status unchanged. Sign in as a second fictional shop and verify the callback is absent.
+
+Lead review uses the existing server-side Gemini agent key and model with a separate 12-second deadline. Only the approved excerpt is shared as customer input. No suggestion is saved or sent to visitors. On failure, the development backend prints `[shopreply.lead_review]` with the stage, elapsed time, timeout flag and HTTP error status when available. Run `node --test test/lead-agent.test.js` from `backend` for an isolated two-shop test with mocked Gemini responses.
+
+### Draft a callback follow-up
+
+1. Submit a fictional callback with “How much is a guided tour for four people?” Open **Leads → Draft follow-up** as that shop’s owner.
+2. Review the short message excerpt. Replace private details with `[redacted]`. Editing clears approval. Check the approval box and click **Generate draft**.
+3. Check that the **Not sent** draft asks for a preferred date without quoting a price. Edit it, click **Copy**, and paste into a blank local editor to verify the edited text.
+4. Click **Discard**. Verify the lead status and message are unchanged. Leaving the page also clears the draft. Copying puts the text on the clipboard, where it remains until replaced.
+
+The owner-only `POST /api/leads/:leadId/follow-up` uses the same redaction, approval, CSRF checks, rate limit and Gemini settings as lead review. Gemini selects the topic and missing detail from the approved excerpt. ShopReply uses fixed wording to avoid unverified claims. Drafts are never sent to customers, scheduled or saved.
 
 ### Visitor appointment status
 
@@ -305,3 +386,58 @@ The same test now checks callback request consent and phone validation, disabled
 ## Browser smoke test
 
 With MongoDB and a semantic model key configured, run both apps and sign in as an owner. Save the FAQ `Do you offer home delivery?` with a known answer, then ask `Is home delivery available?` in the private chat preview; the preview should show the saved FAQ answer. Add a source titled `Haircut prices` with `A haircut costs ₹299`, ask `How much does a haircut cost?`, and confirm the reply includes the saved title and price. Ask an unrelated question and confirm the existing fallback. Sign in as a second owner with a `₹499` source and verify that preview returns only that owner’s price. This is a manual smoke-test procedure; the automated checks above use a mocked selector.
+
+## Optional public appointment emails
+
+Use the Resend settings below, including a stable `SHOPREPLY_EMAIL_SECRET`. Serve
+`/verify-appointment-email` and `/appointment-status` from the same frontend origin
+as the widget. No additional provider or credentials are required.
+
+1. In a signed-out widget, request a future appointment, check **Email me the shop’s decision** and enter a controlled test address. Keep the private status link.
+2. Open the verification email and click **Confirm email** within 15 minutes. Each request requires a separate verification, even for the same address.
+3. In **Appointment requests**, confirm or decline. The email goes out once both verification and the decision are saved, in either order. Open the emailed status link and compare it with the receipt. Only a confirmed request with a matching reservation should say the slot is reserved.
+4. If verification fails, use the original receipt. If the decision email fails, the owner can use **Retry email** within 23 hours of the first delivery attempt. Refresh after a minute if an attempt was interrupted. Retrying never changes the decision. Provider acceptance does not guarantee inbox delivery.
+
+For a fake mailbox test, set `SHOPREPLY_TEST_MONGODB_URI` to a disposable MongoDB instance and run `node --test backend/test/appointment-email.test.js` from the repo root. A configured server uses real email.
+
+## Optional email replies for Ask a person
+
+Only public handoffs offer email. The existing widget still works without email.
+The visitor opts in and clicks **Confirm email** within 15 minutes. Only subsequent
+owner replies are emailed. Earlier messages stay in the conversation. The mail
+contains the shop name, that saved reply and a private link. Reply on ShopReply,
+not by email. Anyone with the link can read and respond to that conversation.
+Keep it private. The page clears the fragment on open, so reopen the email link
+after a reload. The widget must remain enabled.
+
+### Configure Resend
+
+1. Verify a sending domain in Resend, disable email link tracking and use a sending-only API key. Use a dedicated no-reply address on that domain.
+2. In `backend/.env` set `RESEND_API_KEY`, `SHOPREPLY_EMAIL_FROM` (sender address), and
+   `SHOPREPLY_PUBLIC_URL` (trusted frontend origin, locally `http://127.0.0.1:5173`; use HTTPS for non-local access).
+   Set `SHOPREPLY_EMAIL_SECRET` once with the output of
+   `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`.
+   Keep it stable across restarts and instances. Changing it breaks generation of further links for previously verified conversations.
+3. Restart with `cd backend` then `npm run dev`. From another terminal at the root run
+   `cd frontend` then `npm run dev`. The frontend must serve the SPA at
+   `/verify-email` and `/conversation` and proxy `/api`. Never log request headers or mail payloads.
+   Local links work only on the machine running the app.
+
+Owner **Send reply** saves the message first. Refresh to see pending, not enabled,
+failed or accepted by provider. Acceptance does not confirm inbox delivery.
+**Retry email** reuses the saved message and provider idempotency key. After a
+process interruption refresh after one minute to retry. Retries stop after 23 hours
+to stay within [Resend's idempotency window](https://resend.com/docs/dashboard/emails/idempotency-keys).
+If verification mail fails the visitor can still use the widget. There is no automatic resend.
+
+### Check with fictional data
+
+Run `node --test backend/test/conversation-email.test.js` with
+`SHOPREPLY_TEST_MONGODB_URI` pointing to a disposable MongoDB instance. This test
+injects a fake mail transport and uses two fictional shops. Normal configured
+servers send real mail, so use only controlled test addresses for manual checks.
+
+1. Enable the widget and callbacks. In a signed-out widget ask an unsupported question, choose **Ask a person**, review the question, consent and check **Email me replies**. Enter a test address and submit.
+2. Check the verification email has no question or conversation link. Confirm once and close the widget.
+3. In **Leads → Open conversation**, send a unique reply. Check that only one email arrives with exactly that reply. Open **Continue conversation** in a fresh Incognito window and respond. Refresh in Leads and verify the response.
+4. Repeat without opt-in and with an unconfirmed address. Neither should receive reply mail. Check that a second shop has no access.

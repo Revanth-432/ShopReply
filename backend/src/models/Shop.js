@@ -25,6 +25,9 @@ const leadSchema = new mongoose.Schema({
 }, { _id: true })
 
 const conversationMessageSchema = new mongoose.Schema({
+  emailStatus: { type: String, enum: ['pending', 'failed', 'sent'] },
+  emailAttemptAt: Date,
+  emailShopName: String,
   sender: { type: String, enum: ['visitor', 'owner'], required: true },
   text: { type: String, required: true, trim: true, maxlength: 2000 },
   createdAt: { type: Date, default: Date.now },
@@ -33,6 +36,12 @@ const conversationMessageSchema = new mongoose.Schema({
 
 const conversationSchema = new mongoose.Schema({
   leadId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  replyEmail: String,
+  emailConsentAt: Date,
+  verificationHash: String,
+  verificationExpiresAt: Date,
+  verifiedAt: Date,
+  continuationHash: String,
   tokenHash: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
   messages: { type: [conversationMessageSchema], default: [] },
   createdAt: { type: Date, default: Date.now },
@@ -48,6 +57,16 @@ const appointmentRequestSchema = new mongoose.Schema({
   statusUpdatedAt: { type: Date, default: Date.now },
   availabilityManaged: { type: Boolean, default: false },
   statusTokenHash: { type: String, match: /^[a-f0-9]{64}$/ },
+  notificationEmail: String,
+  emailConsentAt: Date,
+  verificationHash: String,
+  verificationExpiresAt: Date,
+  verifiedAt: Date,
+  submissionTokenHash: String,
+  emailStatus: { type: String, enum: ['pending', 'failed', 'sent'] },
+  emailAttemptAt: Date,
+  emailFirstAttemptAt: Date,
+  emailShopName: String,
   createdAt: { type: Date, default: Date.now },
   idempotencyKey: { type: String, required: true, maxlength: 80 },
 }, { _id: true })
@@ -64,6 +83,14 @@ const reservedSlotSchema = new mongoose.Schema({
   requestId: { type: mongoose.Schema.Types.ObjectId, required: true },
   createdAt: { type: Date, default: Date.now },
 }, { _id: false })
+
+// The notification ID is the destination record ID. Never copy visitor content.
+const ownerNotificationSchema = new mongoose.Schema({
+  _id: { type: mongoose.Schema.Types.ObjectId, required: true },
+  kind: { type: String, enum: ['callback', 'conversation', 'appointment'], required: true },
+  createdAt: { type: Date, default: Date.now },
+  readAt: { type: Date, default: null },
+})
 
 const shopSchema = new mongoose.Schema({
   // `key` is retained because the existing shops collection has a unique key_1 index.
@@ -91,6 +118,16 @@ const shopSchema = new mongoose.Schema({
   appointmentRequestsEnabled: { type: Boolean, default: false },
   timezone: { type: String, trim: true, maxlength: 100, default: '' },
   leads: { type: [leadSchema], default: [] },
+  ownerNotifications: { type: [ownerNotificationSchema], default: [] },
+  ownerAlert: {
+    type: new mongoose.Schema({
+      email: { type: String, required: true },
+      codeHash: String,
+      expiresAt: Date,
+      verifiedAt: Date,
+    }, { _id: false }),
+    default: undefined,
+  },
   conversations: { type: [conversationSchema], default: [] },
   appointmentRequests: { type: [appointmentRequestSchema], default: [] },
   availabilityEnabled: { type: Boolean, default: false },

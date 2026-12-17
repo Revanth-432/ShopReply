@@ -55,7 +55,7 @@ function excerpt(text, matchingTerms, limit = maxExcerptLength) {
   return `${start > 0 ? '…' : ''}${cleanText.slice(start, end).trim()}${end < cleanText.length ? '…' : ''}`
 }
 
-function sourceBlocks(content) {
+export function sourceBlocks(content) {
   const sentences = String(content || '').split(/(?:\r?\n)+|(?<=[.!?])\s+/u).map((part) => part.trim()).filter(Boolean)
   const result = []
   for (const sentence of sentences) {

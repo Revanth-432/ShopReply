@@ -3,6 +3,9 @@ import AssistedAppointmentRequest from './AssistedAppointmentRequest.jsx'
 import AssistedHandoffRequest from './AssistedHandoffRequest.jsx'
 import CataloguePage from './CataloguePage.jsx'
 import ConversationSummary from './ConversationSummary.jsx'
+import InsightsPage from './InsightsPage.jsx'
+import OwnerNotifications from './OwnerNotifications.jsx'
+import LeadReview from './LeadReview.jsx'
 import KnowledgeGapsPage, { KnowledgeGapReview } from './KnowledgeGapsPage.jsx'
 import './App.css'
 
@@ -60,6 +63,7 @@ function SignIn({ busy, error, onSubmit }) {
 
 function Icon({ name, size = 18 }) {
   const paths = {
+    insights: <path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8" />,
     menu: <path d="M3 6h18M3 12h18M3 18h18" />,
     close: <path d="m6 6 12 12M6 18 18 6" />,
     system: <><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M12 17v4M8 21h8" /></>,
@@ -84,6 +88,7 @@ function Icon({ name, size = 18 }) {
 }
 
 const pageHeadings = {
+  insights: ['Business Insights', 'Review requests and frequently flagged questions. Callback totals exclude human handoffs.'],
   dashboard: ['Shop setup', 'Manage your shop details and test your saved answers.'],
   knowledge: ['Knowledge Base', 'Save plain-text details your assistant can use when FAQs do not cover a question.'],
   knowledgeGaps: ['Knowledge Gaps', 'Review flagged questions and mark them resolved after adding an answer.'],
@@ -554,7 +559,13 @@ function EmbedWidgetPage({ csrfToken }) {
   )
 }
 
-function LeadsPage({ csrfToken, onOpenConversation }) {
+function focusRecord(node) {
+  if (!node) return
+  node.focus({ preventScroll: true })
+  node.scrollIntoView({ block: 'center' })
+}
+
+function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
   const [leads, setLeads] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -597,7 +608,7 @@ function LeadsPage({ csrfToken, onOpenConversation }) {
   return <section className="setup-panel leads-panel" aria-labelledby="leads-title">
     <div className="section-heading"><div className="section-icon"><Icon name="leads" size={19} /></div><div><h2 id="leads-title">Visitor requests</h2></div></div>
     {error && <div className="api-alert" role="alert">Could not load callback requests: {error}</div>}
-    {loading ? <p className="knowledge-empty">Loading callback requests…</p> : leads.length === 0 ? <p className="knowledge-empty">No callback requests yet.</p> : <div className="leads-list">{leads.map((lead) => <article className="lead-card" key={lead.id}>
+    {loading ? <p className="knowledge-empty">Loading callback requests…</p> : leads.length === 0 ? <p className="knowledge-empty">No callback requests yet.</p> : <div className="leads-list">{leads.map((lead) => <article id={`request-${lead.id}`} className="lead-card" key={lead.id} tabIndex={-1} ref={lead.id === recordId ? focusRecord : null}>
       <div className="lead-heading"><h3>{lead.name}</h3><span className="status" data-status={lead.status}>{lead.status}</span></div>
       {lead.type === 'human_handoff' && <><span className="lead-handoff-label">Needs human help</span><p className="lead-question">{lead.question}</p></>}
       {lead.type === 'human_handoff' && lead.conversationId && <button className="lead-conversation-link" type="button" onClick={() => onOpenConversation(lead.conversationId)}>Open conversation</button>}
@@ -606,6 +617,7 @@ function LeadsPage({ csrfToken, onOpenConversation }) {
       <time dateTime={lead.createdAt}>Requested {new Date(lead.createdAt).toLocaleString()}</time>
       {lead.status !== 'Closed' && <button className="lead-next-action" type="button" disabled={savingLeadId === lead.id} onClick={() => advanceLead(lead)}>{savingLeadId === lead.id ? 'Saving…' : lead.status === 'New' ? 'Mark contacted' : 'Close lead'}</button>}
       {statusErrors[lead.id] && <p className="api-alert" role="alert">Could not update status: {statusErrors[lead.id]}</p>}
+      {lead.type === 'callback' && <LeadReview leadId={lead.id} csrfToken={csrfToken} />}
     </article>)}</div>}
   </section>
 }
@@ -641,6 +653,19 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
     return () => { active = false }
   }, [conversationId])
 
+  async function retryEmail(id) {
+    setSending(true)
+    setError('')
+    try {
+      const response = await fetch(`/api/conversations/${conversationId}/messages/${id}/retry-email`, {
+        method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error()
+      await refresh()
+    } catch { setError('Could not retry email. Refresh to check its status.') }
+    finally { setSending(false) }
+  }
+
   async function send(event) {
     event.preventDefault()
     if (!text.trim() || sending) return
@@ -664,14 +689,19 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
     <section className="setup-panel owner-conversation-panel" aria-label="Visitor conversation">
       <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setLoading(true); setError(''); refresh() }} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
       {error && <div className="api-alert" role="alert">{error}</div>}
-      <div className="owner-conversation-messages" aria-live="polite">{loading && !messages.length ? <p className="knowledge-empty">Loading conversation…</p> : messages.map((message) => <article className={`owner-conversation-message ${message.sender}`} key={message.id}><div><strong>{message.sender === 'owner' ? 'You' : 'Visitor'}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time></div><p>{message.text}</p></article>)}</div>
+      <div className="owner-conversation-messages" aria-live="polite">{loading && !messages.length ? <p className="knowledge-empty">Loading conversation…</p> : messages.map((message) => <article className={`owner-conversation-message ${message.sender}`} key={message.id}><div><strong>{message.sender === 'owner' ? 'You' : 'Visitor'}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time></div><p>{message.text}</p>
+        {message.sender === 'owner' && <small>
+          {({ pending: 'Email pending', failed: 'Email failed', sent: 'Email accepted by provider' })[message.emailStatus] || 'Email not enabled'}
+          {message.canRetryEmail && <button type="button" className="lead-conversation-link" disabled={sending} onClick={() => retryEmail(message.id)}>Retry email</button>}
+        </small>}
+      </article>)}</div>
       <form className="owner-conversation-form" onSubmit={send}><label htmlFor="owner-reply">Reply</label><textarea id="owner-reply" maxLength={2000} rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder="Write a plain-text reply…" disabled={sending} /><button className="save-button" type="submit" disabled={!text.trim() || sending}>{sending ? 'Sending…' : 'Send reply'}</button></form>
     </section>
     <ConversationSummary key={conversationId} conversationId={conversationId} csrfToken={csrfToken} disabled={loading || !messages.length} />
   </div>
 }
 
-function AppointmentRequestsPage({ csrfToken }) {
+function AppointmentRequestsPage({ csrfToken, recordId }) {
   const [requests, setRequests] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -689,6 +719,20 @@ function AppointmentRequestsPage({ csrfToken }) {
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [])
+  async function retryAppointmentEmail(item) {
+    setSavingRequestId(item.id)
+    setDecisionErrors(current => ({ ...current, [item.id]: '' }))
+    try {
+      const response = await fetch(`/api/appointment-requests/${item.id}/retry-email`, {
+        method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
+      })
+      if (!response.ok) throw new Error()
+      const { request } = await response.json()
+      setRequests(current => current.map(row => row.id === item.id ? { ...row, ...request } : row))
+    } catch {
+      setDecisionErrors(current => ({ ...current, [item.id]: 'Decision saved. Refresh to check email delivery.' }))
+    } finally { setSavingRequestId('') }
+  }
   async function decideRequest(item, status) {
     setSavingRequestId(item.id)
     setDecisionErrors((current) => ({ ...current, [item.id]: '' }))
@@ -701,7 +745,7 @@ function AppointmentRequestsPage({ csrfToken }) {
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       setRequests((current) => current.map((requestItem) => requestItem.id === item.id
-        ? { ...requestItem, status: payload.request.status, statusUpdatedAt: payload.request.statusUpdatedAt }
+        ? { ...requestItem, ...payload.request }
         : requestItem))
     } catch (decisionError) {
       setDecisionErrors((current) => ({ ...current, [item.id]: decisionError.message }))
@@ -712,16 +756,21 @@ function AppointmentRequestsPage({ csrfToken }) {
   return <section className="setup-panel leads-panel" aria-labelledby="appointments-title">
     <div className="section-heading"><div className="section-icon"><Icon name="calendar" size={19} /></div><div><h2 id="appointments-title">Booking decisions</h2><p>Confirming a scheduled appointment reserves its slot. Confirming a request-only appointment records your decision.</p></div></div>
     {error && <div className="api-alert" role="alert">Could not load appointment requests: {error}</div>}
-    {loading ? <p className="knowledge-empty">Loading appointment requests…</p> : requests.length === 0 ? <p className="knowledge-empty">No appointment requests yet.</p> : <div className="leads-list">{requests.map((item) => <article className="lead-card" key={item.id}>
+    {loading ? <p className="knowledge-empty">Loading appointment requests…</p> : requests.length === 0 ? <p className="knowledge-empty">No appointment requests yet.</p> : <div className="leads-list">{requests.map((item) => <article id={`request-${item.id}`} className="lead-card" key={item.id} tabIndex={-1} ref={item.id === recordId ? focusRecord : null}>
       <div className="lead-heading"><h3>{item.service}</h3><span className="status" data-status={item.status}>{item.status}{item.status === 'Confirmed' && !item.availabilityManaged ? ' · recorded decision' : ''}</span></div>
       <p>{new Date(item.preferredAt).toLocaleString(undefined, { timeZone: item.timezone, dateStyle: 'medium', timeStyle: 'short' })} ({item.timezone})</p>
       <p>{item.name} · <a href={`tel:${item.phone}`}>{item.phone}</a></p>
       <time dateTime={item.createdAt}>Requested {new Date(item.createdAt).toLocaleString()}</time>
+      {item.emailStatus && <p role="status">
+        {({ verified: 'Email verified', unverified: 'Awaiting email verification', expired: 'Email verification expired',
+          sent: 'Email accepted by provider', pending: 'Email pending', failed: 'Email failed' })[item.emailStatus]}
+        {item.canRetryEmail && <button type="button" className="lead-conversation-link" disabled={savingRequestId === item.id} onClick={() => retryAppointmentEmail(item)}>Retry email</button>}
+      </p>}
       {item.status === 'Pending' && <div className="appointment-actions">
         <button className="lead-next-action" type="button" disabled={savingRequestId === item.id} onClick={() => decideRequest(item, 'Confirmed')}>{savingRequestId === item.id ? 'Saving…' : 'Confirm'}</button>
         <button className="appointment-decline-action" type="button" disabled={savingRequestId === item.id} onClick={() => decideRequest(item, 'Declined')}>{savingRequestId === item.id ? 'Saving…' : 'Decline'}</button>
       </div>}
-      {decisionErrors[item.id] && <p className="api-alert" role="alert">Could not save decision: {decisionErrors[item.id]}</p>}
+      {decisionErrors[item.id] && <p className="api-alert" role="alert">{item.status === 'Pending' && 'Could not save decision: '}{decisionErrors[item.id]}</p>}
     </article>)}</div>}
   </section>
 }
@@ -732,7 +781,10 @@ function App() {
   const [csrfToken, setCsrfToken] = useState('')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
-  const [activePage, setActivePage] = useState('dashboard')
+  const [{ activePage, recordId }, navigate] = useState({ activePage: 'dashboard' })
+  function setActivePage(page, target) {
+    navigate({ activePage: page, recordId: target })
+  }
   const [activeConversationId, setActiveConversationId] = useState('')
   const [draftName, setDraftName] = useState('')
   const [draftFaqs, setDraftFaqs] = useState(emptyFaqs)
@@ -1009,6 +1061,7 @@ function App() {
           <span className="nav-label">Customers</span>
           <a href="#leads" onClick={() => setActivePage('leads')} className={`nav-item ${['leads', 'conversation'].includes(activePage) ? 'active' : ''}`}><span className="nav-icon"><Icon name="leads" /></span>Leads</a>
           <a href="#appointment-requests" onClick={() => setActivePage('appointments')} className={`nav-item ${activePage === 'appointments' ? 'active' : ''}`}><span className="nav-icon"><Icon name="calendar" /></span>Appointment requests</a>
+          <button type="button" onClick={() => setActivePage('insights')} className={`nav-item ${activePage === 'insights' ? 'active' : ''}`}><span className="nav-icon"><Icon name="insights" /></span>Insights</button>
         </nav>
 
         <nav className="mobile-page-nav" aria-label="Dashboard pages">
@@ -1020,6 +1073,7 @@ function App() {
           <button type="button" className={activePage === 'widget' ? 'active' : ''} onClick={() => setActivePage('widget')}><Icon name="embed" />Embed widget</button>
           <button type="button" className={['leads', 'conversation'].includes(activePage) ? 'active' : ''} onClick={() => setActivePage('leads')}><Icon name="leads" />Leads</button>
           <button type="button" className={activePage === 'appointments' ? 'active' : ''} onClick={() => setActivePage('appointments')}><Icon name="calendar" />Appointments</button>
+          <button type="button" className={activePage === 'insights' ? 'active' : ''} onClick={() => setActivePage('insights')}><Icon name="insights" />Insights</button>
         </nav>
 
         <div className="sidebar-bottom">
@@ -1036,6 +1090,15 @@ function App() {
         <header className="topbar">
           <div className="breadcrumb"><span>Workspace</span><Icon name="chevron" size={14} /><strong>{pageTitle}</strong></div>
           <div className={`topbar-right ${hasUnsavedChanges ? 'unsaved' : ''} ${loadError ? 'has-error' : ''}`}><span className="status-dot" /> {isLoading ? 'Loading shop data' : loadError ? 'Shop data unavailable' : hasUnsavedChanges ? 'Unsaved changes' : 'All changes saved'}</div>
+          <OwnerNotifications csrfToken={csrfToken} email={user.email} onOpen={({ kind, id }) => {
+            if (kind === 'conversation') {
+              setActiveConversationId(id)
+              setActivePage('conversation')
+              window.scrollTo(0, 0)
+            } else if (recordId === id) {
+              focusRecord(document.getElementById(`request-${id}`))
+            } else setActivePage(kind === 'appointment' ? 'appointments' : 'leads', id)
+          }} />
           <ThemePicker />
         </header>
 
@@ -1053,7 +1116,7 @@ function App() {
 
           {activePage === 'dashboard' && (loadError || saveError) && <div className="api-alert" role="alert">{[loadError, saveError].filter(Boolean).join(' ')}</div>}
 
-          {activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage csrfToken={csrfToken} /> : <div className="workspace-grid">
+          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : <div className="workspace-grid">
             <section className="setup-panel" id="setup" aria-labelledby="setup-title">
               <div className="section-heading">
                 <h2 id="setup-title">Shop details</h2>
