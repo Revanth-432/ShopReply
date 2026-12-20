@@ -42,6 +42,17 @@ function terms(value) {
     .filter((word) => word.length >= 3 && !ignoredWords.has(word)))]
 }
 
+function knowledgeTerms(value) {
+  // Count a parking phrase as one topic. Keep qualifiers such as "overnight"
+  // in the query and leave the original passage untouched for display.
+  return terms(String(value)
+    .replace(/^\s*(?:is|are)\s+there\b/i, '')
+    .replace(/\b(?:car|vehicle)\s+park(?:ing)?\b/gi, 'parking')
+    .replace(/\bpark(?:ing)?\s+(?:for\s+)?(?:(?:a|the|my|our|your)\s+)?(?:car|vehicle)s?\b/gi, 'parking')
+    .replace(/\b(?:can|could)\s+(?:i|we|you)\s+park\b/gi, 'parking')
+    .replace(/\bparking\s+(?:facilit(?:y|ies)|options?|spaces?|spots?|lots?|area|location)\b/gi, 'parking'))
+}
+
 function excerpt(text, matchingTerms, limit = maxExcerptLength) {
   const cleanText = text.trim()
   if (cleanText.length <= limit) return cleanText
@@ -185,14 +196,14 @@ async function requestCandidateId(question, candidates, context = {}) {
 }
 
 export function findKnowledgeAnswer(question, sources = []) {
-  const questionTerms = terms(question)
+  const questionTerms = knowledgeTerms(question)
   if (!questionTerms.length) return null
 
   let best = null
   for (const source of sources) {
     const blocks = sourceBlocks(source.content)
     for (const block of blocks) {
-      const blockTerms = new Set(terms(block))
+      const blockTerms = new Set(knowledgeTerms(block))
       const matchedTerms = questionTerms.filter((term) => blockTerms.has(term))
       if (matchedTerms.length && (!best || matchedTerms.length > best.score)) {
         best = { score: matchedTerms.length, text: excerpt(block, matchedTerms), title: source.title }
@@ -203,7 +214,7 @@ export function findKnowledgeAnswer(question, sources = []) {
 }
 
 export function findPublishedKnowledgeAnswer(question, sources = []) {
-  const questionTerms = terms(question)
+  const questionTerms = knowledgeTerms(question)
   if (!questionTerms.length) return null
 
   const lowerQuestion = String(question).toLocaleLowerCase()
@@ -212,7 +223,7 @@ export function findPublishedKnowledgeAnswer(question, sources = []) {
   for (const source of sources) {
     if (!source.published || typeof source.publishedContent !== 'string' || !source.publishedContent.trim()) continue
     for (const block of sourceBlocks(source.publishedContent)) {
-      const blockTerms = new Set(terms(block))
+      const blockTerms = new Set(knowledgeTerms(block))
       const matchedTerms = questionTerms.filter((term) => blockTerms.has(term))
       const enoughOverlap = questionTerms.length === 1
         ? matchedTerms.length === 1

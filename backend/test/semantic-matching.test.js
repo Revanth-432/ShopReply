@@ -16,6 +16,24 @@ test('public FAQ matching preserves exact and topic variants and falls back for 
   assert.equal(answerFromPublishedFaqs('Tell me about unrelated accounting software', faqs), noKnowledgeAnswer)
 })
 
+test('parking paraphrases match locally without treating a vehicle or a park alone as evidence', async () => {
+  const passage = 'Free parking is available behind the building.'
+  const source = { title: 'Parking', content: 'Parking has moved.', published: true, publishedContent: passage }
+  for (const query of ['Car parking', 'Car parking facility', 'Where can I park?', 'Where can I park my vehicle?', 'Is there parking for my car?']) {
+    assert.equal(findPublishedKnowledgeAnswer(query, [source]), passage)
+    assert.equal(findPublishedKnowledgeAnswer(query, [{ ...source, published: false }]), null)
+    assert.equal(findPublishedKnowledgeAnswer(query, [{ ...source, publishedContent: 'Vehicle repairs available.' }]), null)
+  }
+  for (const query of ['Can I park my vehicle overnight?', 'Can you repair my car?', 'Where is the nearest park?']) {
+    assert.equal(findPublishedKnowledgeAnswer(query, [source]), null)
+  }
+  assert.equal(findPublishedKnowledgeAnswer('Car parking', [
+    source, { published: true, publishedContent: 'Parking is across the street.' },
+  ]), null)
+  const shop = { knowledgeSources: [{ ...source, content: passage }] }
+  assert.equal(await answerFromShop('Where can I park my vehicle?', shop, async () => null), 'Parking: ' + passage)
+})
+
 test('public source matching requires approved, direct and unambiguous evidence', () => {
   const approved = [{ published: true, publishedContent: 'A haircut costs ₹299.' }]
   assert.equal(findPublishedKnowledgeAnswer('How much does a haircut cost?', approved), 'A haircut costs ₹299.')
