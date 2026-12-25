@@ -17,12 +17,16 @@
     "test:assisted-appointments": "node --test test/assisted-appointments.test.js",
     "test:assisted-handoff": "node --test test/assisted-handoff.test.js",
     "test:conversation-summary": "node --test test/conversation-summary.test.js",
-    "test:public-widget": "node --test test/public-widget.test.js"
+    "test:public-widget": "node --test test/public-widget.test.js",
+    "test:local-search": "node --test test/local-search.test.js"
   },
   "dependencies": {
+    "@clay-design-system/embeddings": "0.24.1",
     "@langchain/core": "^1.5.4",
     "@langchain/google-genai": "^2.3.9",
     "@langchain/langgraph": "^1.8.0",
+    "@napi-rs/canvas": "^1.2.1",
+    "@tesseract.js-data/eng": "^1.0.0",
     "bcryptjs": "^3.0.3",
     "connect-mongo": "^6.0.0",
     "dotenv": "^16.4.7",
@@ -31,9 +35,15 @@
     "express-session": "^1.19.0",
     "mongoose": "^9.13.3",
     "pdfjs-dist": "^6.5.438",
+    "tesseract.js": "^7.0.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "supertest": "^7.3.2"
+  },
+  "overrides": {
+    "onnxruntime-node": {
+      "tar": "8.2.1"
+    }
   }
 }

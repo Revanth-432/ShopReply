@@ -21,10 +21,10 @@ import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadE
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
-import { answerFromPublishedFaqs, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
+import { answerFromPublishedFaqs, answerFromPublishedShop, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
 import { createOwnerAgent, runOwnerAgentWithFallback } from './services/ownerAgent.js'
 import { createWidgetPilot, pilotReason } from './services/widgetPilot.js'
-import { extractPdfText, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
+import { extractPdf, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
 
 const backendDotenv = dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), '../.env') })
 
@@ -153,6 +153,7 @@ function pdfSourceTitle(fileName) {
 }
 
 function sendPdfUploadError(res, error) {
+  if (error.code === 'BUSY') return res.status(503).json({ error: pdfUploadMessage(error.code) })
   if (error instanceof PdfUploadError) return res.status(error.code === 'TOO_LARGE' ? 413 : 400).json({ error: pdfUploadMessage(error.code) })
   return res.status(503).json({ error: 'Could not process the PDF right now. Please try again.' })
 }
@@ -1179,14 +1180,14 @@ app.post('/api/knowledge-sources', requireOwner, requireCsrf, requireDatabase, a
 
 app.post('/api/knowledge-sources/upload-pdf', requireOwner, requireCsrf, requireDatabase, parsePdfRequestBody, async (req, res) => {
   const fileName = pdfUploadName(req.get('X-File-Name'))
-  let extractedText
+  let pdf
   try {
-    extractedText = await extractPdfText(req.body, fileName, req.get('Content-Type'))
+    pdf = await extractPdf(req.body, fileName, req.get('Content-Type'), req.get('X-PDF-OCR') === 'all')
   } catch (error) {
     logPdfUploadDiagnostic(error.stage || 'text_extraction', req, error)
     return sendPdfUploadError(res, error)
   }
-  const validation = validateKnowledgeSource({ title: pdfSourceTitle(fileName), content: extractedText })
+  const validation = validateKnowledgeSource({ title: pdfSourceTitle(fileName), content: pdf.text })
   if (validation.error) return res.status(400).json({ error: validation.error })
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
@@ -1196,7 +1197,7 @@ app.post('/api/knowledge-sources/upload-pdf', requireOwner, requireCsrf, require
       { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
     )
     if (!shop) return res.status(404).json({ error: 'Your shop could not be found.' })
-    res.status(201).json({ source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
+    res.status(201).json({ extraction: pdf.extraction, source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
   } catch (error) {
     console.error('Could not save extracted Knowledge Base PDF text:', error.message)
     res.status(503).json({ error: 'Could not save the extracted PDF text. Please try again.' })
@@ -1215,9 +1216,9 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
     return res.status(503).json({ error: 'Could not replace the source right now. Please try again.' })
   }
   const fileName = pdfUploadName(req.get('X-File-Name'))
-  let extractedText
+  let pdf
   try {
-    extractedText = await extractPdfText(req.body, fileName, req.get('Content-Type'))
+    pdf = await extractPdf(req.body, fileName, req.get('Content-Type'), req.get('X-PDF-OCR') === 'all')
   } catch (error) {
     logPdfUploadDiagnostic(error.stage || 'text_extraction', req, error)
     return sendPdfUploadError(res, error)
@@ -1225,12 +1226,12 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
   try {
     const shop = await Shop.findOneAndUpdate(
       { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
-      { $set: { 'knowledgeSources.$.content': extractedText } },
+      { $set: { 'knowledgeSources.$.content': pdf.text } },
       { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
     )
     const source = shop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
     if (!source) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
-    res.json({ source: serializeKnowledgeSource(source) })
+    res.json({ extraction: pdf.extraction, source: serializeKnowledgeSource(source) })
   } catch (error) {
     console.error('Could not replace Knowledge Base PDF text:', error.message)
     res.status(503).json({ error: 'Could not save the replacement PDF text. Your saved source was not changed.' })
@@ -1741,11 +1742,10 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
     const publishedKeys = new Set(shop.publishedFaqKeys || [])
     const publishedFaqs = shop.faqs.filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
-    const faqAnswer = answerFromPublishedFaqs(question, publishedFaqs)
     const publishedSources = shop.knowledgeSources
       .filter((source) => source.published && source.publishedContent)
       .map((source) => ({ published: true, publishedContent: source.publishedContent }))
-    let answer = faqAnswer !== noKnowledgeAnswer ? faqAnswer : findPublishedKnowledgeAnswer(question, publishedSources)
+    let answer = await answerFromPublishedShop(question, publishedFaqs, publishedSources)
     if (!answer && req.body.installTest === true) {
       answer = await widgetPilot(widgetId, question, publishedSources, readOwnerAgentConfiguration())
     } else if (!answer && process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {

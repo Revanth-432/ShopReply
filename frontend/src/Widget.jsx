@@ -127,7 +127,15 @@ export default function Widget({ widgetId }) {
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'This chat is unavailable right now.')
       setShopName(payload.shopName)
-      setMessages((current) => [...current, { role: 'assistant', text: payload.answer, ...(payload.answer === 'I don’t have that information yet.' ? { handoffQuestion: submitted } : {}) }])
+      const missing = payload.answer === 'I don’t have that information yet.'
+      const canAsk = callbackEnabled && !conversation
+      const fallback = canAsk
+        ? `I couldn’t confirm that. Would you like to ask the team at ${payload.shopName}?`
+        : `I couldn’t confirm that from ${payload.shopName}’s information. Try asking about a specific service or policy.`
+      setMessages((current) => [...current, {
+        role: 'assistant', text: missing ? fallback : payload.answer,
+        ...(missing && canAsk ? { handoffQuestion: submitted } : {}),
+      }])
     } catch (sendError) {
       if (sendError.message.includes('unavailable')) setUnavailable(true)
       setError(sendError.message)

@@ -177,6 +177,19 @@ function KnowledgeBasePage({ csrfToken }) {
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [pdfFile, setPdfFile] = useState(null)
+  const [scanAll, setScanAll] = useState(false)
+  const [pdfResult, setPdfResult] = useState(null)
+  const [pdfError, setPdfError] = useState('')
+  const reviewRef = useRef(null)
+  const pdfErrorRef = useRef(null)
+
+  useEffect(() => {
+    if (pdfError) pdfErrorRef.current?.scrollIntoView({ block: 'center' })
+    if (pdfResult && reviewRef.current) {
+      reviewRef.current.open = true
+      reviewRef.current.scrollIntoView({ block: 'center' })
+    }
+  }, [pdfResult, pdfError])
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [deletingId, setDeletingId] = useState('')
@@ -272,6 +285,7 @@ function KnowledgeBasePage({ csrfToken }) {
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       setSources((current) => current.map((source) => source.id === sourceId ? payload.source : source))
       setEditingSourceId('')
+      if (pdfResult?.id === source.id) setPdfResult(null)
       setMessage(payload.source.published ? 'Draft updated. Published text is unchanged until you publish edits.' : 'Source updated')
     } catch (editError) {
       setError(`Could not update source: ${editError.message}`)
@@ -314,6 +328,8 @@ function KnowledgeBasePage({ csrfToken }) {
 
   async function sendPdf(file, sourceId = '') {
     const actionId = sourceId || 'new-pdf-source'
+    setPdfError('')
+    setPdfResult(null)
     setUpdatingId(actionId)
     setMessage('')
     setError('')
@@ -322,7 +338,11 @@ function KnowledgeBasePage({ csrfToken }) {
         ? `/api/knowledge-sources/${encodeURIComponent(sourceId)}/replace-pdf`
         : '/api/knowledge-sources/upload-pdf', {
         method: sourceId ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/pdf', 'X-CSRF-Token': csrfToken, 'X-File-Name': encodeURIComponent(file.name) },
+        headers: {
+          'Content-Type': 'application/pdf', 'X-CSRF-Token': csrfToken,
+          'X-File-Name': encodeURIComponent(file.name),
+          ...(scanAll ? { 'X-PDF-OCR': 'all' } : {}),
+        },
         body: file,
       })
       const payload = await response.json().catch(() => ({}))
@@ -332,11 +352,11 @@ function KnowledgeBasePage({ csrfToken }) {
       setPdfFile(null)
       const input = document.getElementById('source-pdf')
       if (input) input.value = ''
-      setMessage(sourceId
-        ? 'PDF text replaced in the draft. Publish edits to update the widget.'
-        : 'PDF text extracted and saved as a private draft.')
+      if (sourceId && editingSourceId === sourceId) setEditingSourceId('')
+      setScanAll(false)
+      setPdfResult({ id: payload.source.id, ...payload.extraction })
     } catch (uploadError) {
-      setError(`Could not process PDF: ${uploadError.message}`)
+      setPdfError(`Could not process PDF: ${uploadError.message}`)
     } finally {
       setUpdatingId('')
     }
@@ -346,7 +366,7 @@ function KnowledgeBasePage({ csrfToken }) {
     <section className="setup-panel knowledge-panel" id="knowledge-base" aria-labelledby="knowledge-title">
       <div className="section-heading">
         <div className="section-icon"><Icon name="knowledge" size={19} /></div>
-        <div><h2 id="knowledge-title">Plain-text sources</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
+        <div><h2 id="knowledge-title">Text and PDF sources</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
       </div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       {message && <p className="knowledge-message" role="status">{message}</p>}
@@ -358,19 +378,33 @@ function KnowledgeBasePage({ csrfToken }) {
         <div className="knowledge-form-footer"><span>{content.length.toLocaleString()} / 20,000 characters</span><button className="save-button" type="submit" disabled={isSaving || !title.trim() || !content.trim()}>{isSaving ? 'Saving…' : 'Save source'} <span>→</span></button></div>
       </form>
       <form className="knowledge-form pdf-upload-form" onSubmit={uploadPdf}>
-        <label className="field-label" htmlFor="source-pdf">Upload a selectable-text PDF</label>
-        <input id="source-pdf" type="file" accept=".pdf,application/pdf" onChange={(event) => { setPdfFile(event.target.files?.[0] || null); setError(''); setMessage('') }} disabled={Boolean(updatingId)} />
-        <p className="widget-note">Maximum 10 MB, 50 pages, and 20,000 extracted characters. Scanned-only PDFs are not supported. Uploaded PDF files are discarded after extraction.</p>
-        <div className="knowledge-form-footer"><span>{pdfFile ? `${pdfFile.name} · ${(pdfFile.size / (1024 * 1024)).toFixed(1)} MB` : 'PDF sources stay private drafts'}</span><button className="save-button" type="submit" disabled={!pdfFile || Boolean(updatingId)}>{updatingId === 'new-pdf-source' ? 'Extracting…' : 'Upload PDF'} <span>→</span></button></div>
+        <label className="field-label" htmlFor="source-pdf">Upload a PDF</label>
+        <input id="source-pdf" type="file" accept=".pdf,application/pdf" onChange={(event) => { setPdfFile(event.target.files?.[0] || null); setPdfError(''); setError(''); setMessage('') }} disabled={Boolean(updatingId || isLoading || deletingId)} />
+        <p className="widget-note">Up to 10 MB, 50 pages and 20,000 characters. We use English OCR on pages without selectable text and discard the PDF after reading it.</p>
+        <label className="widget-toggle">
+          <input type="checkbox" checked={scanAll} onChange={event => setScanAll(event.target.checked)} disabled={Boolean(updatingId)} />
+          <span><strong>Use OCR on every page</strong><small>Try this when an upload or replacement misses text inside images. Scanning can take up to 90 seconds.</small></span>
+        </label>
+        {pdfError && <div ref={pdfErrorRef} className="api-alert" role="alert">{pdfError}</div>}
+        <div className="knowledge-form-footer"><span>{pdfFile ? `${pdfFile.name} · ${(pdfFile.size / (1024 * 1024)).toFixed(1)} MB` : 'PDF sources stay private drafts'}</span><button className="save-button" type="submit" disabled={!pdfFile || Boolean(updatingId || isLoading || deletingId)}>{updatingId === 'new-pdf-source' ? 'Extracting…' : 'Upload PDF'} <span>→</span></button></div>
       </form>
       <div className="knowledge-list" aria-live="polite">
         <div className="knowledge-list-heading"><h3>Your sources</h3><span>{sources.length}</span></div>
         {isLoading && <p className="knowledge-empty">Loading sources…</p>}
-        {!isLoading && sources.length === 0 && <p className="knowledge-empty">No sources yet. Add plain-text information above.</p>}
+        {!isLoading && sources.length === 0 && <p className="knowledge-empty">No sources yet. Paste text or upload a PDF above.</p>}
         {!isLoading && sources.map((source) => (
           <article className="knowledge-source" key={source.id}>
             <div className="knowledge-source-heading"><div><h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (source.content === source.publishedContent ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
-            <details className="knowledge-preview"><summary>Preview source</summary><p>{source.content}</p></details>
+            {pdfResult?.id === source.id && (
+              <div className="knowledge-message" role="status">
+                <strong>{source.content.length.toLocaleString()} characters</strong>
+                {pdfResult.pages && ` from ${pdfResult.pages} ${pdfResult.pages === 1 ? 'page' : 'pages'}`}
+                {pdfResult.ocrPages?.length > 0 && ` · OCR on ${pdfResult.ocrPages.length} ${pdfResult.ocrPages.length === 1 ? 'page' : 'pages'}`}
+                {pdfResult.emptyPages?.length > 0 && <p>No readable text on pages {pdfResult.emptyPages.join(', ')}.</p>}
+                {(!source.published || source.content !== source.publishedContent) && <p>Review the draft and check prices before choosing <strong>{source.published ? 'Publish edits' : 'Publish for widget'}</strong>. {source.published && 'Your previous version is still live.'}</p>}
+              </div>
+            )}
+            <details ref={pdfResult?.id === source.id ? reviewRef : null} className="knowledge-preview"><summary>Preview source</summary><p>{source.content}</p></details>
             {source.published && source.publishedContent !== source.content && <details className="knowledge-preview"><summary>Currently published text</summary><p>{source.publishedContent}</p></details>}
             <div className="knowledge-source-actions">
               <button className="source-delete" type="button" onClick={() => source.published && source.content === source.publishedContent ? setSourcePublished(source, false) : setSourcePublished(source, true)} disabled={Boolean(deletingId || updatingId)}>{updatingId === source.id ? 'Saving…' : source.published ? (source.content === source.publishedContent ? 'Unpublish' : 'Publish edits') : 'Publish for widget'}</button>

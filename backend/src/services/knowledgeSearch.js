@@ -1,11 +1,13 @@
+import { localSemanticAnswer } from './localSearch.js'
+
 export const noKnowledgeAnswer = 'I don’t have that information yet.'
 
 const ignoredWords = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'can', 'could', 'do', 'does', 'for', 'from',
   'how', 'i', 'in', 'is', 'it', 'me', 'my', 'of', 'on', 'or', 'our', 'please', 'the', 'this',
   'to', 'us', 'we', 'what', 'when', 'where', 'which', 'who', 'why', 'with', 'you', 'your',
-  'offer', 'offers', 'available', 'availability',
-  'much', 'many', 'cost', 'price', 'prices', 'tell', 'about',
+  'offer', 'offers', 'available', 'availability', 'have', 'provide', 'get', 'there', 'any',
+  'much', 'many', 'service', 'cost', 'price', 'prices', 'tell', 'about',
 ])
 const maxQuestionLength = 500
 const maxFaqCandidates = 3
@@ -195,75 +197,205 @@ async function requestCandidateId(question, candidates, context = {}) {
   }
 }
 
-export function findKnowledgeAnswer(question, sources = []) {
-  const questionTerms = knowledgeTerms(question)
-  if (!questionTerms.length) return null
+function normalizedQuestion(text) {
+  return text.toLocaleLowerCase().trim().replace(/\s+/g, ' ')
+}
 
-  let best = null
-  for (const source of sources) {
-    const blocks = sourceBlocks(source.content)
-    for (const block of blocks) {
-      const blockTerms = new Set(knowledgeTerms(block))
-      const matchedTerms = questionTerms.filter((term) => blockTerms.has(term))
-      if (matchedTerms.length && (!best || matchedTerms.length > best.score)) {
-        best = { score: matchedTerms.length, text: excerpt(block, matchedTerms), title: source.title }
-      }
-    }
+function expandChat(text) {
+  const full = { u: 'you', r: 'are', ur: 'your', pls: 'please', plz: 'please' }
+  return text.replace(/\b(u|r|ur|pls|plz)\b/gi, word => full[word.toLowerCase()])
+    .replace(/\bhairspa\b/gi, 'hair spa')
+}
+
+function asksAboutPayments(text) {
+  return /^(?:how|what ways) (?:can|do|should) (?:i|we) pay(?: you)?$/.test(text)
+    || /^(?:(?:what|which)(?: are| is)?(?: your| the)? )?(?:payment (?:options?|methods?|modes?)|(?:forms?|modes?|methods?|ways?) of payment)(?: do you (?:accept|take|offer|support))?$/.test(text)
+}
+
+function isPaymentList(text) {
+  return /\b(?:cash|upi|cards?|paypal|wallets?|bank transfers?|net banking|apple pay|google pay)\b/i.test(text)
+    && /\b(?:accept(?:s|ed)?|take|pay|payment(?:s)?|supported)\b/i.test(text)
+    && !/\b(?:refunds?|rewards?|cashback|gift cards?|id cards?)\b/i.test(text)
+}
+
+// Equate only simple, explicit lists. Keep restrictions, negations and
+// unknown methods intact so incompatible policies can't silently merge.
+function paymentKey(text) {
+  const list = normalizedQuestion(text).replace(/[.!]$/, '').replace(/^we accept /, '')
+    .replace(/\bdebit cards? and credit cards?\b/g, 'cards')
+  const methods = list.split(/(?:,\s*(?:and )?| and )/)
+  return methods.every(method => ['cash', 'cards', 'upi'].includes(method))
+    ? methods.sort().join('|') : text
+}
+
+// Keep these rules narrow. A match selects the shop's own text, never a
+// generated business policy. The caller controls which content is visible.
+function policyMatcher(question) {
+  const text = normalizedQuestion(question).replace(/[?.!]+$/, '')
+  if (/^(?:where (?:is (?:your|the) (?:shop|store)|are you)(?: located)?|what(?:'s| is) your (?:address|location))$/.test(text)) {
+    return (sentence) => /\b(?:where are you located|(?:our|your|store|shop) address|find us at|located at|our location)\b/i.test(sentence)
   }
-  return best ? `${best.title}: ${best.text}` : null
+  if (/^(?:when do you open|what are your (?:opening|business|store) hours)$/.test(text)) {
+    return (sentence) => /\b(?:opening hours|business hours|store hours|open (?:from|at|daily|every|\d))\b/i.test(sentence)
+  }
+  if (/^what(?:'s| is) your returns? policy$/.test(text)) {
+    return (sentence) => /\breturns?\b/i.test(sentence) && /\b(?:within|days?|policy|receipt|refund|accepted|allowed)\b/i.test(sentence)
+  }
+  if (asksAboutPayments(text)) return isPaymentList
+  const method = text.match(/^(?:(?:can|may) (?:i|we) (?:pay (?:using|with|via|by|in)|use)|do you (?:take|accept|support)) (?:a |my )?(upi|cash|(?:(?:credit|debit) )?cards?|paypal|bank transfer)$/)
+  if (method) {
+    const name = method[1].replace(/cards?$/, 'cards?')
+    const mentioned = new RegExp('\\b' + name + '\\b', 'i')
+    return sentence => isPaymentList(sentence) && mentioned.test(sentence)
+  }
+  const pet = text.match(/^(?:can|may) (?:i|we) bring (?:a|my|our) (dog|cat|pet)$/)
+  if (pet) {
+    const animal = new RegExp(`\\b(?:${pet[1]}|pet)s?\\b`, 'i')
+    return (sentence) => animal.test(sentence) &&
+      /\b(?:allowed|permitted|welcome|prohibited|banned)\b/i.test(sentence)
+  }
+  const hours = text.match(/^are you (?:open|closed) (?:on )?((?:mon|tues|wednes|thurs|fri|satur|sun)day)s?$/)
+  if (hours) {
+    const day = new RegExp('\\b' + hours[1] + 's?\\b', 'i')
+    return (sentence) => day.test(sentence) && /\b(?:open|closed|hours)\b/i.test(sentence)
+  }
+  return null
+}
+
+function directAnswer(question, faqs, policy) {
+  const text = normalizedQuestion(question)
+  const exact = faqs.find((faq) => normalizedQuestion(faq.question) === text)
+    ?? faqs.find((faq) => normalizedQuestion(expandChat(faq.question)) === text)
+  if (exact) return exact.answer
+
+  if (/^(?:hi|hello|hey)(?: there)?[!.?]*$/.test(text)) return 'Hi! How can I help you today?'
+  if (/^(?:thanks|thank you)(?: so much)?[!.]*$/.test(text)) return 'You’re welcome!'
+
+  if (policy) {
+    // A yes/no reply to a differently worded question may reverse its meaning.
+    const answers = new Set(faqs
+      .filter(({ question, answer }) => policy(answer) ||
+        (policy === isPaymentList && asksAboutPayments(normalizedQuestion(question).replace(/[?.!]+$/, '')) && !/^(?:yes|no)\b/i.test(answer)) ||
+        (policy(question) && !/^(?:yes|no)\b/i.test(answer.trim())))
+      .map(({ answer }) => answer))
+    if (answers.size === 1) return answers.values().next().value
+  }
+  return null
+}
+
+// Compare complete parking directions, not just shared keywords. Preserve the
+// original published sentence for display and keep prices and restrictions distinct.
+function parkingAnswerKey(text) {
+  return normalizedQuestion(text)
+    .replace(/[.!]$/, '')
+    .replace(/^we (?:offer|provide|have) /, '')
+    .replace(/^complimentary parking\b/, 'free parking')
+    .replace(/^((?:free )?parking) (?:is )?(?:available )?(behind|beside|next to|in front of|opposite) (?:the|our) (?:shop|store|building)$/, '$1 $2 the premises')
+}
+
+function publishedOnly(sources) {
+  return sources.filter(source => source.published && typeof source.publishedContent === 'string')
+    .map(source => ({ content: source.publishedContent }))
+}
+
+const priceQuestion = /\b(?:how much|costs?|prices?|pricing|rates?)\b/i
+const money = /(?:₹|\b(?:rs\.?|inr)\s*)\s*\d|\b\d[\d,]*(?:\.\d+)?\s*rupees\b/iu
+
+function searchSources(question, sources, policy) {
+  const words = knowledgeTerms(question)
+  const answers = new Map()
+  if (!words.length) return answers
+  const parkingOnly = words.length === 1 && words[0] === 'parking'
+  for (const { content, title } of sources) {
+    for (const block of sourceBlocks(content)) {
+      if (policy) {
+        if (!policy(block)) continue
+      } else {
+        const blockWords = new Set(knowledgeTerms(block))
+        if (!words.every(word => blockWords.has(word))) continue
+        if (priceQuestion.test(question) && !money.test(block)) continue
+      }
+      const key = parkingOnly ? parkingAnswerKey(block) : policy && isPaymentList(block) ? paymentKey(block) : block
+      if (!answers.has(key)) answers.set(key, title ? `${title}: ${block}` : block)
+      if (answers.size > 1) break
+    }
+    if (answers.size > 1) break
+  }
+  return answers
+}
+
+export function findKnowledgeAnswer(question, sources = [], policy = policyMatcher(expandChat(question))) {
+  const matches = searchSources(expandChat(question), sources, policy)
+  return matches.size === 1 ? matches.values().next().value : null
 }
 
 export function findPublishedKnowledgeAnswer(question, sources = []) {
-  const questionTerms = knowledgeTerms(question)
-  if (!questionTerms.length) return null
-
-  const lowerQuestion = String(question).toLocaleLowerCase()
-  const asksForPrice = /\b(?:how much|cost|price|pricing|rate|rates)\b/u.test(lowerQuestion)
-  const matches = []
-  for (const source of sources) {
-    if (!source.published || typeof source.publishedContent !== 'string' || !source.publishedContent.trim()) continue
-    for (const block of sourceBlocks(source.publishedContent)) {
-      const blockTerms = new Set(knowledgeTerms(block))
-      const matchedTerms = questionTerms.filter((term) => blockTerms.has(term))
-      const enoughOverlap = questionTerms.length === 1
-        ? matchedTerms.length === 1
-        : matchedTerms.length >= 2 && matchedTerms.length / questionTerms.length >= 0.5
-      if (!enoughOverlap) continue
-      if (asksForPrice && !/(?:₹|\b(?:rs\.?|inr)\s*)\s*\d|\b\d[\d,]*(?:\.\d+)?/iu.test(block)) continue
-      matches.push({ score: matchedTerms.length / questionTerms.length, text: excerpt(block, matchedTerms) })
-    }
-  }
-
-  if (!matches.length) return null
-  const bestScore = Math.max(...matches.map((match) => match.score))
-  const bestMatches = matches.filter((match) => match.score === bestScore)
-  const distinctAnswers = new Set(bestMatches.map((match) => match.text))
-  if (distinctAnswers.size !== 1) return null
-  return bestMatches[0].text
+  return findKnowledgeAnswer(question, publishedOnly(sources))
 }
 
 export function answerFromPublishedFaqs(question, publishedFaqs = []) {
-  const normalize = (value) => value.toLocaleLowerCase().trim().replace(/\s+/g, ' ')
-  const exact = publishedFaqs.find((faq) => normalize(faq.question) === normalize(question))
-  if (exact) return exact.answer
+  question = expandChat(question)
+  const policy = policyMatcher(question)
+  const direct = directAnswer(question, publishedFaqs, policy)
+  if (direct) return direct
+  // A shared word like "open" must not mask a specific Sunday policy.
+  if (policy) return noKnowledgeAnswer
 
   const questionTerms = terms(question)
   if (!questionTerms.length) return noKnowledgeAnswer
-  let bestScore = 0
-  let bestFaq = null
-  let tied = false
+  const answers = new Set()
   for (const faq of publishedFaqs) {
+    if (priceQuestion.test(question) && !money.test(faq.answer)) continue
     const faqTerms = new Set(terms(`${faq.question} ${faq.answer}`))
-    const score = questionTerms.filter((term) => faqTerms.has(term)).length
-    if (score > bestScore) {
-      bestScore = score
-      bestFaq = faq
-      tied = false
-    } else if (score > 0 && score === bestScore) {
-      tied = true
+    if (questionTerms.every(term => faqTerms.has(term))) answers.add(faq.answer)
+  }
+  return answers.size === 1 ? answers.values().next().value : noKnowledgeAnswer
+}
+
+async function searchLocally(question, faqs, sources, policy) {
+  const matches = searchSources(question, sources, policy)
+  if (matches.size) return matches.size === 1 ? matches.values().next().value : null
+  // Similarity alone cannot establish a price, a qualified policy, or the
+  // availability of a specific service that merely resembles a listed one.
+  if (policy || priceQuestion.test(question) || /\d|\b(?:overnight|parking|park|pay|payment|upi|accept|except|not|without|never)\b/i.test(question)) return null
+  const specific = /\b(?:offer|provide|sell|have|book|spa)\b/i.test(question)
+  const required = specific ? knowledgeTerms(question) : []
+  const candidates = []
+  const address = policyMatcher('What is your address?')
+  const paymentAnswers = new Map()
+  function add(text, answer) {
+    if (required.length) {
+      const words = knowledgeTerms(text)
+      if (!required.every(term => words.includes(term))) return
+    }
+    if (/^(?:yes|no)[.!]?$/i.test(answer.trim())) return
+    // Index alternate question phrasing alongside short, declarative
+    // evidence. Aliases aid ranking only and can never become replies.
+    if (isPaymentList(text)) {
+      const key = paymentKey(text)
+      if (!paymentAnswers.has(key)) {
+        paymentAnswers.set(key, answer)
+        candidates.push({ text: 'How can I pay?', answer })
+      }
+      answer = paymentAnswers.get(key)
+    }
+    if (address(text)) candidates.push({ text: 'What is your address?', answer })
+    candidates.push({ text, answer })
+  }
+  for (const faq of faqs) add(faq.question, faq.answer)
+  for (const { content, title } of sources) {
+    for (const block of sourceBlocks(content)) {
+      add(block, title ? `${title}: ${block}` : block)
     }
   }
-  return bestFaq && !tied ? bestFaq.answer : noKnowledgeAnswer
+  return localSemanticAnswer(question, candidates)
+}
+
+export async function answerFromPublishedShop(question, faqs = [], sources = []) {
+  const faq = answerFromPublishedFaqs(question, faqs)
+  if (faq !== noKnowledgeAnswer) return faq
+  const query = expandChat(question)
+  return searchLocally(query, faqs, publishedOnly(sources), policyMatcher(query))
 }
 
 export async function semanticAnswer(question, shop, chooseCandidate = requestCandidateId, requestId) {
@@ -313,19 +445,23 @@ export async function semanticAnswer(question, shop, chooseCandidate = requestCa
 }
 
 export async function answerFromShop(question, shop, chooseCandidate = requestCandidateId, requestId) {
-  const normalize = (value) => value.toLocaleLowerCase().trim().replace(/\s+/g, ' ')
-  const matchingFaq = (shop.faqs || []).find((faq) => normalize(faq.question) === normalize(question))
-  if (matchingFaq) {
-    reportDiagnostic(requestId, 'skipped', { reason: 'exact_faq_match' })
-    return matchingFaq.answer
+  question = expandChat(question)
+  const policy = policyMatcher(question)
+  const direct = directAnswer(question, shop.faqs || [], policy)
+  if (direct) {
+    reportDiagnostic(requestId, 'skipped', { reason: 'direct_answer' })
+    return direct
   }
 
-  const localAnswer = findKnowledgeAnswer(question, shop.knowledgeSources)
+  const localAnswer = chooseCandidate === requestCandidateId
+    ? await searchLocally(question, shop.faqs || [], shop.knowledgeSources || [], policy)
+    : findKnowledgeAnswer(question, shop.knowledgeSources, policy)
   if (localAnswer) {
-    reportDiagnostic(requestId, 'skipped', { reason: 'local_text_match' })
+    reportDiagnostic(requestId, 'skipped', { reason: 'local_match' })
     return localAnswer
   }
 
+  if (chooseCandidate === requestCandidateId && !modelSettings().apiKey) return noKnowledgeAnswer
   const semantic = await semanticAnswer(question, shop, chooseCandidate, requestId)
   return semantic || noKnowledgeAnswer
 }

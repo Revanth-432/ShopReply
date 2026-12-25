@@ -4,7 +4,7 @@ ShopReply is a JavaScript/JSX React frontend with a local Express API. Owners si
 
 ## Requirements
 
-- Node.js 20.19+ or 22.12+
+- Node.js 22.13+ or 24+ (required by the PDF reader)
 - A MongoDB Atlas connection string
 
 ## Run the ShopReply demo
@@ -64,9 +64,21 @@ Open the local URL printed by Vite, usually `http://127.0.0.1:5173`. Create an o
 
 ## Knowledge Base
 
-Open **Knowledge Base** in the dashboard navigation to add or upload, preview, edit, replace, publish, unpublish, or delete a source. Plain-text sources are limited to 20,000 characters. PDF uploads must be valid selectable-text PDFs under 10 MB, at most 50 pages, and extract to at most 20,000 characters within an 8-second extraction limit. Encrypted, malformed, scanned-only, and oversized PDFs are rejected; OCR is not supported. PDFs are parsed in memory and discarded rather than stored. Sources belong to the signed-in owner's shop and are private by default, including older sources. Publish is an explicit action. Editing or replacing a published source updates its draft only; the previous approved snapshot remains live until **Publish edits** is chosen. Unpublishing clears that snapshot immediately, and deleting a source removes it from public answers. Replacing a PDF asks for confirmation because it overwrites the source's current draft text.
+Open **Knowledge Base** in the dashboard navigation to add or upload, preview, edit, replace, publish, unpublish, or delete a source. Plain-text sources are limited to 20,000 characters. PDF uploads support selectable text and English scans, up to 10 MB, 50 pages and 20,000 extracted characters. The backend runs OCR locally on pages without readable text. If a page has selectable headings over scanned content, select **Use OCR on every page** before uploading or replacing it. The OCR language data is installed by `npm ci` in the backend. Check the extracted draft for errors, especially in prices and names. Use **Edit source** to make corrections, then choose **Publish for widget** or **Publish edits**.
 
-The private chat preview checks the owner's saved FAQs first using the existing exact-match behavior. If no FAQ matches, it searches that owner's source text for relevant words and returns a short matching excerpt with its source title. If local matching finds nothing and a model key is configured, it sends a bounded set of that shop's FAQ and text excerpts to the semantic selector. The model can only choose a supplied candidate ID or no match; the API returns the original saved answer/excerpt, never model-written answer text. No match or model failure keeps the existing “I don’t have that information yet.” response. Model calls have a 500-character question limit, bounded candidates, a maximum 5-second timeout, and a limit of 20 preview requests per owner per minute. The public widget checks published FAQs first, then only owner-approved source snapshots with its local matcher; it never sends anonymous traffic to a model.
+The parser allows 8 seconds for ordinary PDFs and up to 90 additional seconds for OCR. Unlock encrypted files first and split long scans into smaller PDFs. The backend discards each PDF after extraction. Sources belong to the signed-in owner's shop and are private by default, including older sources. Publish is an explicit action. Editing or replacing a published source updates its draft only; the previous approved snapshot remains live until **Publish edits** is chosen. Unpublishing clears that snapshot immediately, and deleting a source removes it from public answers. Replacing a PDF asks for confirmation because it overwrites the source's current draft text.
+
+### Free local search
+
+From `backend`, run `npm ci`, then `npm run test:local-search` and `npm run dev`. The install includes the English MiniLM sentence model (about 23 MB) and ONNX Runtime for CPU. Windows users need no GPU or additional server. On Linux x64, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` before installing to skip an optional GPU download. The first semantic query loads the model into memory. No paid API, model key or vector database is required. For local-only chat leave `SEMANTIC_MODEL_API_KEY` blank, `SHOPREPLY_AGENT_ENABLED=false` and `SHOPREPLY_WIDGET_PILOT_ENABLED=false`.
+
+The public widget searches the shop’s published FAQs and Knowledge Base snapshots. Standard owner preview can also see drafts and shows the source title. Catalogue entries belong to the separate private agent. To answer a service question publicly, include the service in a published FAQ or Knowledge Base source.
+
+Search checks exact answers and local text first. For other questions it can compare meaning using `all-MiniLM-L6-v2` on the backend. It returns a saved answer or passage. Weak and close matches go unanswered. The model cannot verify a price or confirm a service from related words alone. Semantic ranking skips sets over 128 candidates (including alternate phrasings), so use short focused sources. Text search still runs across the full published content. The in-memory cache holds up to 1,024 content vectors. The backend rebuilds eligible answers on each request, so unpublishing a source removes it from the next lookup.
+
+Try publishing a fictional policy such as “We accept cash, cards and UPI. We deliver to your doorstep within 2 days.” Ask “what r ur payment options?” and “Will you ship it to my house?” in the widget. After unpublishing the policy, try again. If there is no other evidence, the widget should decline to confirm the answer.
+
+If configured separately, the optional external semantic selector can still run after a local miss in owner preview. The public widget never uses that selector.
 
 ## Private owner agent preview (Phase 1)
 
@@ -285,12 +297,12 @@ The backend health route remains available without MongoDB and reports `database
 - `GET /api/shop` and `PUT /api/shop` — load and save only the signed-in owner's shop.
 - `GET /api/knowledge-sources` — list the signed-in owner's sources.
 - `POST /api/knowledge-sources` — add a titled plain-text source.
-- `POST /api/knowledge-sources/upload-pdf` — extract a selectable-text PDF into a private source draft.
+- `POST /api/knowledge-sources/upload-pdf` — extract text from a PDF into a private draft. Send `X-PDF-OCR: all` to scan every page on upload or replacement.
 - `PUT /api/knowledge-sources/:sourceId/replace-pdf` — replace only that owner's source draft text from a PDF, retaining the published snapshot.
 - `PATCH /api/knowledge-sources/:sourceId` — edit a source draft without changing its published snapshot.
 - `PATCH /api/knowledge-sources/:sourceId/publication` — explicitly publish the saved text or unpublish it.
 - `DELETE /api/knowledge-sources/:sourceId` — delete a source only when it belongs to the signed-in owner's shop.
-- `POST /api/chat/preview` — answer from an exact saved FAQ first, then local source-text matching, then optional bounded semantic selection; otherwise return the existing fallback.
+- `POST /api/chat/preview` — answer from an exact saved FAQ first, then local text and semantic search, then optional external selection; otherwise return the existing fallback.
 - `GET /api/leads` — list leads and handoff conversation links for the signed-in owner's shop.
 - `GET /api/appointment-requests` and `PATCH /api/appointment-requests/:requestId/status` — read the signed-in owner's appointments and record Pending → Confirmed/Declined decisions; scheduled confirmations reserve their slot atomically.
 - `POST /api/public/appointment-status` — read one appointment using the widget ID and private token. Limited to 30 lookups per IP per minute. Returns the shop name, service, requested instant and timezone, decision and reservation status.
@@ -320,7 +332,7 @@ cd D:\Projects\ShopReply\backend
 npm run test:pdf
 ```
 
-This suite verifies Unicode text extraction and clear rejection codes for invalid, scanned-only, over-page, oversized, and wrong-type PDFs.
+This suite checks Unicode text, separate price columns, mixed text and scanned pages, and OCR with selectable headers. It also checks error codes for invalid, blank, over-page, oversized, and wrong-type PDFs.
 
 To exercise the authenticated upload route under the same Node watch runtime used by `npm run dev`, run:
 
