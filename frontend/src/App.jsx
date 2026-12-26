@@ -172,7 +172,11 @@ function Sidebar({ children }) {
   )
 }
 
-function KnowledgeBasePage({ csrfToken }) {
+function matchesPublication(source) {
+  return source.content === source.publishedContent && (!source.fromReply || source.title === source.publishedQuestion)
+}
+
+function KnowledgeBasePage({ csrfToken, recordId }) {
   const [sources, setSources] = useState([])
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
@@ -217,6 +221,10 @@ function KnowledgeBasePage({ csrfToken }) {
     loadSources()
     return () => controller.abort()
   }, [])
+
+  useEffect(() => {
+    if (!isLoading && recordId) document.getElementById(`source-${recordId}`)?.focus()
+  }, [isLoading, recordId])
 
   async function saveSource(event) {
     event.preventDefault()
@@ -285,7 +293,7 @@ function KnowledgeBasePage({ csrfToken }) {
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       setSources((current) => current.map((source) => source.id === sourceId ? payload.source : source))
       setEditingSourceId('')
-      if (pdfResult?.id === source.id) setPdfResult(null)
+      if (pdfResult?.id === sourceId) setPdfResult(null)
       setMessage(payload.source.published ? 'Draft updated. Published text is unchanged until you publish edits.' : 'Source updated')
     } catch (editError) {
       setError(`Could not update source: ${editError.message}`)
@@ -302,7 +310,7 @@ function KnowledgeBasePage({ csrfToken }) {
       const response = await fetch(`/api/knowledge-sources/${encodeURIComponent(source.id)}/publication`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ published }),
+        body: JSON.stringify({ published, ...(published && source.fromReply ? { title: source.title, content: source.content } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
@@ -366,7 +374,7 @@ function KnowledgeBasePage({ csrfToken }) {
     <section className="setup-panel knowledge-panel" id="knowledge-base" aria-labelledby="knowledge-title">
       <div className="section-heading">
         <div className="section-icon"><Icon name="knowledge" size={19} /></div>
-        <div><h2 id="knowledge-title">Text and PDF sources</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
+        <div><h2 id="knowledge-title">Text, PDFs and visitor Q&A</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
       </div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       {message && <p className="knowledge-message" role="status">{message}</p>}
@@ -393,8 +401,8 @@ function KnowledgeBasePage({ csrfToken }) {
         {isLoading && <p className="knowledge-empty">Loading sources…</p>}
         {!isLoading && sources.length === 0 && <p className="knowledge-empty">No sources yet. Paste text or upload a PDF above.</p>}
         {!isLoading && sources.map((source) => (
-          <article className="knowledge-source" key={source.id}>
-            <div className="knowledge-source-heading"><div><h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (source.content === source.publishedContent ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
+          <article className="knowledge-source" id={`source-${source.id}`} tabIndex={-1} key={source.id}>
+            <div className="knowledge-source-heading"><div>{source.fromReply && <span className="widget-note">Visitor Q&amp;A</span>}<h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (matchesPublication(source) ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
             {pdfResult?.id === source.id && (
               <div className="knowledge-message" role="status">
                 <strong>{source.content.length.toLocaleString()} characters</strong>
@@ -404,17 +412,18 @@ function KnowledgeBasePage({ csrfToken }) {
                 {(!source.published || source.content !== source.publishedContent) && <p>Review the draft and check prices before choosing <strong>{source.published ? 'Publish edits' : 'Publish for widget'}</strong>. {source.published && 'Your previous version is still live.'}</p>}
               </div>
             )}
-            <details ref={pdfResult?.id === source.id ? reviewRef : null} className="knowledge-preview"><summary>Preview source</summary><p>{source.content}</p></details>
-            {source.published && source.publishedContent !== source.content && <details className="knowledge-preview"><summary>Currently published text</summary><p>{source.publishedContent}</p></details>}
+            <details open={source.fromReply || undefined} ref={pdfResult?.id === source.id ? reviewRef : null} className="knowledge-preview"><summary>{source.fromReply ? 'Owner answer' : 'Preview source'}</summary><p>{source.content}</p></details>
+            {source.fromReply && (!source.published || !matchesPublication(source)) && <p className="widget-note">Remove personal details and check that this answer applies to everyone before publishing.</p>}
+            {source.published && !matchesPublication(source) && <details className="knowledge-preview"><summary>Currently published text</summary>{source.fromReply && <strong>{source.publishedQuestion}</strong>}<p>{source.publishedContent}</p></details>}
             <div className="knowledge-source-actions">
-              <button className="source-delete" type="button" onClick={() => source.published && source.content === source.publishedContent ? setSourcePublished(source, false) : setSourcePublished(source, true)} disabled={Boolean(deletingId || updatingId)}>{updatingId === source.id ? 'Saving…' : source.published ? (source.content === source.publishedContent ? 'Unpublish' : 'Publish edits') : 'Publish for widget'}</button>
+              <button className="source-delete" type="button" onClick={() => source.published && matchesPublication(source) ? setSourcePublished(source, false) : setSourcePublished(source, true)} disabled={Boolean(deletingId || updatingId || editingSourceId === source.id)}>{updatingId === source.id ? 'Saving…' : source.published ? (matchesPublication(source) ? 'Unpublish' : 'Publish edits') : 'Publish for widget'}</button>
               <button className="source-delete" type="button" onClick={() => editingSourceId === source.id ? setEditingSourceId('') : startEditing(source)} disabled={Boolean(deletingId || updatingId)}>{editingSourceId === source.id ? 'Cancel edit' : 'Edit source'}</button>
-              <label className={`source-delete replace-pdf-label${updatingId ? ' disabled' : ''}`}>{updatingId === source.id ? 'Replacing…' : 'Replace PDF'}<input className="source-file-input" type="file" accept=".pdf,application/pdf" disabled={Boolean(deletingId || updatingId)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) replacePdf(source, file) }} /></label>
+              {!source.fromReply && <label className={`source-delete replace-pdf-label${updatingId ? ' disabled' : ''}`}>{updatingId === source.id ? 'Replacing…' : 'Replace PDF'}<input className="source-file-input" type="file" accept=".pdf,application/pdf" disabled={Boolean(deletingId || updatingId)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) replacePdf(source, file) }} /></label>}
             </div>
             {editingSourceId === source.id && <form className="knowledge-form knowledge-edit-form" onSubmit={(event) => saveSourceEdit(event, source.id)}>
-              <label className="field-label" htmlFor={`edit-source-title-${source.id}`}>Source title</label>
-              <input id={`edit-source-title-${source.id}`} value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={120} required disabled={Boolean(updatingId)} />
-              <label className="field-label" htmlFor={`edit-source-content-${source.id}`}>Plain-text information</label>
+              <label className="field-label" htmlFor={`edit-source-title-${source.id}`}>{source.fromReply ? 'Visitor question' : 'Source title'}</label>
+              <input id={`edit-source-title-${source.id}`} value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={source.fromReply ? 2000 : 120} required disabled={Boolean(updatingId)} />
+              <label className="field-label" htmlFor={`edit-source-content-${source.id}`}>{source.fromReply ? 'Owner answer' : 'Plain-text information'}</label>
               <textarea id={`edit-source-content-${source.id}`} value={editContent} onChange={(event) => setEditContent(event.target.value)} maxLength={20000} rows={5} required disabled={Boolean(updatingId)} />
               <div className="knowledge-form-footer"><span>{editContent.length.toLocaleString()} / 20,000 characters</span><button className="save-button" type="submit" disabled={Boolean(updatingId) || !editTitle.trim() || !editContent.trim()}>{updatingId === source.id ? 'Saving…' : 'Save edits'} <span>→</span></button></div>
             </form>}
@@ -656,13 +665,18 @@ function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
   </section>
 }
 
-function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
+function OwnerConversationPage({ conversationId, csrfToken, refreshCsrf, onBack, onReview }) {
   const [messages, setMessages] = useState([])
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const idempotencyKey = useRef('')
+  const [draftId, setDraftId] = useState('')
+  const [selection, setSelection] = useState(null)
+  const visitors = messages.filter(message => message.sender === 'visitor')
+  const latest = messages.at(-1)
+  const questionId = selection ?? (latest?.sender === 'visitor' ? latest.id : '')
 
   async function refresh() {
     try {
@@ -707,12 +721,26 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
     setSending(true)
     setError('')
     try {
-      const response = await fetch(`/api/conversations/${conversationId}/messages`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': idempotencyKey.current }, body: JSON.stringify({ text }),
-      })
-      const payload = await response.json().catch(() => ({}))
+      setDraftId('')
+      const body = JSON.stringify({ text, questionId: questionId || undefined })
+      const sendOnce = async token => {
+        const response = await fetch(`/api/conversations/${conversationId}/messages`, {
+          method: 'POST', body,
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token, 'Idempotency-Key': idempotencyKey.current },
+        })
+        return { response, payload: await response.json().catch(() => ({})) }
+      }
+      let { response, payload } = await sendOnce(csrfToken)
+      if (response.status === 403 && payload.code === 'CSRF_INVALID') {
+        const retry = await sendOnce(await refreshCsrf())
+        response = retry.response
+        payload = retry.payload
+      }
+      if (response.status === 401) throw new Error('Sign in again in another tab, then retry. Your reply is still here.')
       if (!response.ok) throw new Error(payload.error || 'Could not send the reply.')
       setMessages(payload.conversation?.messages || [])
+      setDraftId(payload.draftId || '')
+      setSelection(null)
       setText('')
       idempotencyKey.current = ''
     } catch (sendError) { setError(sendError.message) }
@@ -721,7 +749,7 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
 
   return <div className="conversation-layout">
     <section className="setup-panel owner-conversation-panel" aria-label="Visitor conversation">
-      <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setLoading(true); setError(''); refresh() }} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
+      <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setLoading(true); setError(''); refresh() }} disabled={loading || sending}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       <div className="owner-conversation-messages" aria-live="polite">{loading && !messages.length ? <p className="knowledge-empty">Loading conversation…</p> : messages.map((message) => <article className={`owner-conversation-message ${message.sender}`} key={message.id}><div><strong>{message.sender === 'owner' ? 'You' : 'Visitor'}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time></div><p>{message.text}</p>
         {message.sender === 'owner' && <small>
@@ -729,7 +757,31 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
           {message.canRetryEmail && <button type="button" className="lead-conversation-link" disabled={sending} onClick={() => retryEmail(message.id)}>Retry email</button>}
         </small>}
       </article>)}</div>
-      <form className="owner-conversation-form" onSubmit={send}><label htmlFor="owner-reply">Reply</label><textarea id="owner-reply" maxLength={2000} rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder="Write a plain-text reply…" disabled={sending} /><button className="save-button" type="submit" disabled={!text.trim() || sending}>{sending ? 'Sending…' : 'Send reply'}</button></form>
+      {draftId && <div className="knowledge-message" role="status">
+        Reply sent. Saved as a private Q&amp;A.{' '}
+        <button type="button" className="lead-conversation-link" onClick={() => onReview(draftId)}>Review in Knowledge Base →</button>
+      </div>}
+      <form className="owner-conversation-form" onSubmit={send}>
+        <label htmlFor="owner-reply">Reply</label>
+        <textarea id="owner-reply" maxLength={2000} rows={3} value={text}
+          onChange={event => { idempotencyKey.current = ''; setText(event.target.value) }}
+          placeholder="Write a plain-text reply…" disabled={sending} />
+        {visitors.length > 0 && <label className="widget-toggle">
+          <input type="checkbox" checked={Boolean(questionId)} disabled={sending || loading}
+            onChange={event => { idempotencyKey.current = ''; setSelection(event.target.checked ? visitors.at(-1).id : '') }} />
+          <span><strong>Save Q&amp;A to Knowledge Base</strong>
+            <small>Private until you publish. Uncheck for personal replies.</small>
+          </span>
+        </label>}
+        {questionId && visitors.length > 1 && <>
+          <label htmlFor="reply-question">Question to save</label>
+          <select id="reply-question" value={questionId} disabled={sending || loading}
+            onChange={event => { idempotencyKey.current = ''; setSelection(event.target.value) }}>
+            {visitors.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
+          </select>
+        </>}
+        <button className="save-button" type="submit" disabled={!text.trim() || sending || loading}>{sending ? 'Sending…' : 'Send reply'}</button>
+      </form>
     </section>
     <ConversationSummary key={conversationId} conversationId={conversationId} csrfToken={csrfToken} disabled={loading || !messages.length} />
   </div>
@@ -902,6 +954,7 @@ function App() {
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(payload.error || 'Could not refresh your security token.')
     setCsrfToken(payload.csrfToken)
+    return payload.csrfToken
   }
 
   async function authenticate(event, mode, email, password, switchMode) {
@@ -1150,7 +1203,7 @@ function App() {
 
           {activePage === 'dashboard' && (loadError || saveError) && <div className="api-alert" role="alert">{[loadError, saveError].filter(Boolean).join(' ')}</div>}
 
-          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : <div className="workspace-grid">
+          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage refreshCsrf={refreshCsrf} onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : <div className="workspace-grid">
             <section className="setup-panel" id="setup" aria-labelledby="setup-title">
               <div className="section-heading">
                 <h2 id="setup-title">Shop details</h2>

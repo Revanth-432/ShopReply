@@ -96,20 +96,21 @@ function requireOwner(req, res, next) {
   next()
 }
 
+function validCsrfCookie(req) {
+  const cookie = String(req.headers.cookie || '').split(';').map(part => part.trim())
+    .find(part => part.startsWith(`${csrfCookieName}=`))
+  const token = cookie?.slice(csrfCookieName.length + 1) || ''
+  if (!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(token)) return ''
+  const [random, signature] = token.split('.')
+  const expected = createHmac('sha256', sessionSecret).update(random).digest('base64url')
+  return timingSafeEqual(Buffer.from(signature), Buffer.from(expected)) ? token : ''
+}
+
 function requireCsrf(req, res, next) {
-  const sent = req.get('x-csrf-token') || ''
-  const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${csrfCookieName}=`))
-  const cookieToken = cookie ? cookie.slice(csrfCookieName.length + 1) : ''
-  const [random, signature, extra] = cookieToken.split('.')
-  const expectedSignature = random ? createHmac('sha256', sessionSecret).update(random).digest('base64url') : ''
-  const sentBuffer = Buffer.from(sent)
-  const cookieBuffer = Buffer.from(cookieToken)
-  const signatureBuffer = Buffer.from(signature || '')
-  const expectedBuffer = Buffer.from(expectedSignature)
-  if (!sent || sentBuffer.length !== cookieBuffer.length || !timingSafeEqual(sentBuffer, cookieBuffer)
-    || !random || !signature || extra !== undefined
-    || signatureBuffer.length !== expectedBuffer.length || !timingSafeEqual(signatureBuffer, expectedBuffer)) {
-    return res.status(403).json({ error: 'Your session security token is missing or expired. Refresh and try again.' })
+  const sent = Buffer.from(req.get('x-csrf-token') || '')
+  const cookie = Buffer.from(validCsrfCookie(req))
+  if (!cookie.length || sent.length !== cookie.length || !timingSafeEqual(sent, cookie)) {
+    return res.status(403).json({ code: 'CSRF_INVALID', error: 'Your session security token is missing or expired. Refresh and try again.' })
   }
   next()
 }
@@ -132,9 +133,10 @@ function validateShopInput(body) {
   return { value: { shopName: body.shopName.trim(), faqs } }
 }
 
-function validateKnowledgeSource(body) {
+function validateKnowledgeSource(body, fromReply = false) {
   if (typeof body?.title !== 'string' || !body.title.trim()) return { error: 'A source title is required.' }
-  if (body.title.trim().length > 120) return { error: 'Source titles can be up to 120 characters.' }
+  const limit = fromReply ? 2000 : 120
+  if (body.title.trim().length > limit) return { error: `Source titles can be up to ${limit} characters.` }
   if (typeof body?.content !== 'string' || !body.content.trim()) return { error: 'Source text is required.' }
   if (body.content.trim().length > 20000) return { error: 'Source text can be up to 20,000 characters.' }
   return { value: { title: body.title.trim(), content: body.content.trim() } }
@@ -531,6 +533,10 @@ app.get('/api/health', (req, res) => {
 })
 
 app.get('/api/auth/csrf', (req, res) => {
+  // Tabs share a cookie. Fetching a token in one must not invalidate another.
+  res.set('Cache-Control', 'no-store')
+  const current = validCsrfCookie(req)
+  if (current) return res.json({ csrfToken: current })
   const random = randomBytes(32).toString('base64url')
   const signature = createHmac('sha256', sessionSecret).update(random).digest('base64url')
   const csrfToken = `${random}.${signature}`
@@ -886,8 +892,19 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
     const conversationId = new mongoose.Types.ObjectId(req.params.conversationId)
-    const verified = !!ownerShop.conversations.id(conversationId)?.verifiedAt
+    const thread = ownerShop.conversations.id(conversationId)
+    if (!thread) return res.status(404).json({ error: 'Conversation not found in your shop.' })
+    const verified = !!thread.verifiedAt
+    const questionId = req.body.questionId
+    let draft
+    if (questionId !== undefined) {
+      const question = typeof questionId === 'string' && thread.messages.find(item =>
+        item.sender === 'visitor' && item._id.toString() === questionId)
+      if (!question) return res.status(400).json({ error: 'Choose a visitor question in this conversation.' })
+      draft = { _id: new mongoose.Types.ObjectId(), fromReply: true, title: question.text, content: text, published: false }
+    }
     const message = { sender: 'owner', text, idempotencyKey, createdAt: new Date(),
+      ...(draft ? { sourceId: draft._id } : {}),
       ...(verified ? { emailStatus: 'pending', emailShopName: ownerShop.shopName } : {}) }
     const shop = await Shop.findOneAndUpdate(
       {
@@ -895,7 +912,8 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
         ownerId: req.session.ownerId,
         conversations: { $elemMatch: { _id: conversationId, messages: { $not: { $elemMatch: { idempotencyKey } } } } },
       },
-      { $push: { 'conversations.$.messages': message } },
+      // One atomic write and one idempotency key cover both the reply and draft.
+      { $push: { 'conversations.$.messages': message, ...(draft ? { knowledgeSources: draft } : {}) } },
       { returnDocument: 'after', runValidators: true, projection: { conversations: 1 } },
     )
     let conversation = shop?.conversations.find((item) => item._id.equals(conversationId))
@@ -906,12 +924,15 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
         return res.status(404).json({ error: 'Conversation not found in your shop.' })
       }
     }
+    const saved = conversation.messages.find(item => item.idempotencyKey === idempotencyKey)
+    if (saved.sender !== 'owner' || saved.text !== text || Boolean(saved.sourceId) !== Boolean(draft)) {
+      return res.status(409).json({ error: 'This request was already used. Refresh to check your previous reply.' })
+    }
     if (shop && verified) {
-      const saved = conversation.messages.find(item => item.idempotencyKey === idempotencyKey)
       try { await deliver(ownerShop, conversation, saved, app.locals.mailTransport) }
       catch { /* Reply already saved. Pending attempts can be recovered independently. */ }
     }
-    res.json({ conversation: serializeConversation(conversation, true) })
+    res.json({ conversation: serializeConversation(conversation, true), ...(saved.sourceId ? { draftId: saved.sourceId } : {}) })
   } catch {
     console.error('Could not save owner conversation message.')
     res.status(503).json({ error: 'Could not send the message. Please try again.' })
@@ -1146,7 +1167,9 @@ app.patch('/api/leads/:leadId/status', requireOwner, requireCsrf, requireDatabas
 })
 
 function serializeKnowledgeSource(source) {
-  return { id: source.id || source._id.toString(), title: source.title, content: source.content, published: Boolean(source.published), publishedContent: source.publishedContent || '', createdAt: source.createdAt }
+  return { id: source.id || source._id.toString(), title: source.title, content: source.content,
+    ...(source.fromReply ? { fromReply: true, publishedQuestion: source.publishedQuestion || '' } : {}),
+    published: Boolean(source.published), publishedContent: source.publishedContent || '', createdAt: source.createdAt }
 }
 
 app.get('/api/knowledge-sources', requireOwner, requireDatabase, async (req, res) => {
@@ -1209,7 +1232,8 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
   let ownerShop
   try {
     ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
-    const ownsSource = await Shop.exists({ _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId })
+    const ownsSource = await Shop.exists({ _id: ownerShop._id, ownerId: req.session.ownerId,
+      knowledgeSources: { $elemMatch: { _id: req.params.sourceId, fromReply: { $ne: true } } } })
     if (!ownsSource) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
   } catch (error) {
     console.error('Could not verify Knowledge Base PDF replacement ownership:', error.message)
@@ -1240,10 +1264,12 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
 
 app.patch('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
-  const validation = validateKnowledgeSource(req.body)
-  if (validation.error) return res.status(400).json({ error: validation.error })
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const existing = ownerShop.knowledgeSources.id(req.params.sourceId)
+    if (!existing) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+    const validation = validateKnowledgeSource(req.body, existing.fromReply)
+    if (validation.error) return res.status(400).json({ error: validation.error })
     const shop = await Shop.findOneAndUpdate(
       { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
       { $set: { 'knowledgeSources.$.title': validation.value.title, 'knowledgeSources.$.content': validation.value.content } },
@@ -1269,8 +1295,14 @@ app.patch('/api/knowledge-sources/:sourceId/publication', requireOwner, requireC
     const currentContent = currentSource.content
     const published = req.body.published
     const setValues = { 'knowledgeSources.$.published': published, 'knowledgeSources.$.publishedContent': published ? currentContent : '' }
+    if (currentSource.fromReply) {
+      if (published && (req.body.title !== currentSource.title || req.body.content !== currentContent)) {
+        return res.status(409).json({ error: 'Review the latest question and answer before publishing.' })
+      }
+      setValues['knowledgeSources.$.publishedQuestion'] = published ? currentSource.title : ''
+    }
     const shop = await Shop.findOneAndUpdate(
-      { _id: ownerShop._id, ownerId: req.session.ownerId, knowledgeSources: { $elemMatch: { _id: req.params.sourceId, content: currentContent } } },
+      { _id: ownerShop._id, ownerId: req.session.ownerId, knowledgeSources: { $elemMatch: { _id: req.params.sourceId, title: currentSource.title, content: currentContent } } },
       { $set: setValues },
       { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
     )
@@ -1300,16 +1332,27 @@ app.delete('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requir
   }
 })
 
-export function readPublishedShopKnowledge(shop, query) {
-  const publishedKeys = new Set(shop.publishedFaqKeys || [])
-  const publishedFaqs = (shop.faqs || []).filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
-  const faqAnswer = answerFromPublishedFaqs(query, publishedFaqs)
-  if (faqAnswer !== noKnowledgeAnswer) return { found: true, answer: faqAnswer }
+function publishedKnowledge(shop) {
+  const keys = new Set(shop.publishedFaqKeys || [])
+  const faqs = (shop.faqs || []).filter((faq, index) => keys.has(faqPublicationKey(faq, index)))
+  const sources = []
+  for (const source of shop.knowledgeSources || []) {
+    if (!source.published || !source.publishedContent?.trim()) continue
+    if (source.fromReply) {
+      // Use both approved snapshots. The edited question may still be private.
+      if (source.publishedQuestion) faqs.push({ question: source.publishedQuestion, answer: source.publishedContent, fromReply: true })
+    } else {
+      sources.push({ published: true, publishedContent: source.publishedContent })
+    }
+  }
+  return { faqs, sources }
+}
 
-  const publishedSources = (shop.knowledgeSources || [])
-    .filter((source) => source.published && typeof source.publishedContent === 'string' && source.publishedContent.trim())
-    .map((source) => ({ title: source.title, published: true, publishedContent: source.publishedContent }))
-  const sourceAnswer = findPublishedKnowledgeAnswer(query, publishedSources)
+export function readPublishedShopKnowledge(shop, query) {
+  const { faqs, sources } = publishedKnowledge(shop)
+  const faqAnswer = answerFromPublishedFaqs(query, faqs)
+  if (faqAnswer !== noKnowledgeAnswer) return { found: true, answer: faqAnswer }
+  const sourceAnswer = findPublishedKnowledgeAnswer(query, sources)
   return sourceAnswer ? { found: true, answer: sourceAnswer } : { found: false, answer: null }
 }
 
@@ -1740,11 +1783,7 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
   try {
     const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
-    const publishedKeys = new Set(shop.publishedFaqKeys || [])
-    const publishedFaqs = shop.faqs.filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
-    const publishedSources = shop.knowledgeSources
-      .filter((source) => source.published && source.publishedContent)
-      .map((source) => ({ published: true, publishedContent: source.publishedContent }))
+    const { faqs: publishedFaqs, sources: publishedSources } = publishedKnowledge(shop)
     let answer = await answerFromPublishedShop(question, publishedFaqs, publishedSources)
     if (!answer && req.body.installTest === true) {
       answer = await widgetPilot(widgetId, question, publishedSources, readOwnerAgentConfiguration())

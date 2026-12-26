@@ -96,6 +96,7 @@ export function buildSemanticCandidates(shop) {
   }
 
   const sources = [...(shop.knowledgeSources || [])]
+    .filter(source => !source.fromReply)
     .slice(-maxSourcesToScan)
     .reverse()
   let sourceCandidateCount = 0
@@ -264,9 +265,14 @@ function policyMatcher(question) {
 
 function directAnswer(question, faqs, policy) {
   const text = normalizedQuestion(question)
-  const exact = faqs.find((faq) => normalizedQuestion(faq.question) === text)
-    ?? faqs.find((faq) => normalizedQuestion(expandChat(faq.question)) === text)
-  if (exact) return exact.answer
+  const canonical = value => normalizedQuestion(expandChat(value)).replace(/[!?.,]+$/, '').trim()
+  const query = canonical(text)
+  const exact = faqs.filter(faq => canonical(faq.question) === query)
+  if (exact.length) {
+    const explicit = exact.find(faq => !faq.fromReply)
+    if (explicit) return explicit.answer
+    return new Set(exact.map(faq => faq.answer)).size === 1 ? exact[0].answer : noKnowledgeAnswer
+  }
 
   if (/^(?:hi|hello|hey)(?: there)?[!.?]*$/.test(text)) return 'Hi! How can I help you today?'
   if (/^(?:thanks|thank you)(?: so much)?[!.]*$/.test(text)) return 'You’re welcome!'
@@ -447,15 +453,19 @@ export async function semanticAnswer(question, shop, chooseCandidate = requestCa
 export async function answerFromShop(question, shop, chooseCandidate = requestCandidateId, requestId) {
   question = expandChat(question)
   const policy = policyMatcher(question)
-  const direct = directAnswer(question, shop.faqs || [], policy)
+  const sources = (shop.knowledgeSources || []).filter(source => !source.fromReply)
+  const replies = (shop.knowledgeSources || []).filter(source => source.fromReply)
+    .map(source => ({ question: source.title, answer: source.content, fromReply: true }))
+  const faqs = [...(shop.faqs || []), ...replies]
+  const direct = directAnswer(question, faqs, policy)
   if (direct) {
     reportDiagnostic(requestId, 'skipped', { reason: 'direct_answer' })
     return direct
   }
 
   const localAnswer = chooseCandidate === requestCandidateId
-    ? await searchLocally(question, shop.faqs || [], shop.knowledgeSources || [], policy)
-    : findKnowledgeAnswer(question, shop.knowledgeSources, policy)
+    ? await searchLocally(question, faqs, sources, policy)
+    : findKnowledgeAnswer(question, sources, policy)
   if (localAnswer) {
     reportDiagnostic(requestId, 'skipped', { reason: 'local_match' })
     return localAnswer

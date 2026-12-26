@@ -6,7 +6,10 @@ const faqSchema = new mongoose.Schema({
 }, { _id: false })
 
 const knowledgeSourceSchema = new mongoose.Schema({
-  title: { type: String, required: true, trim: true, maxlength: 120 },
+  // Reply sources use the visitor question as the editable title.
+  fromReply: { type: Boolean, default: false },
+  title: { type: String, required: true, trim: true, maxlength: 2000 },
+  publishedQuestion: { type: String, maxlength: 2000 },
   content: { type: String, required: true, trim: true, maxlength: 20000 },
   published: { type: Boolean, default: false },
   publishedContent: { type: String, default: '' },
@@ -25,6 +28,7 @@ const leadSchema = new mongoose.Schema({
 }, { _id: true })
 
 const conversationMessageSchema = new mongoose.Schema({
+  sourceId: mongoose.Schema.Types.ObjectId,
   emailStatus: { type: String, enum: ['pending', 'failed', 'sent'] },
   emailAttemptAt: Date,
   emailShopName: String,

@@ -279,7 +279,12 @@
 .owner-conversation-message > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; font-size: 13px; }
 .owner-conversation-message time { font-size: 12px; }
 .owner-conversation-message p { white-space: pre-wrap; margin-top: 6px; }
-.owner-conversation-form { margin-top: 20px; }
+.owner-conversation-form { margin-top: 20px; grid-template-columns: minmax(0, 1fr); }
+.owner-conversation-form label.widget-toggle { display: flex; }
+.owner-conversation-form select { width: 100%; min-width: 0; }
+.knowledge-source { scroll-margin-top: 120px; }
+.knowledge-source h4 { overflow-wrap: anywhere; }
+.knowledge-source:focus { outline: 2px solid var(--focus); outline-offset: 6px; border-radius: var(--radius); }
 .owner-conversation-form > .save-button { justify-self: end; margin-top: 8px; }
 .owner-summary, .owner-summary .owner-conversation-form, .summary-result { display: grid; gap: 16px; }
 .owner-summary .owner-conversation-form, .owner-summary .api-alert { margin: 0; }

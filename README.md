@@ -68,6 +68,14 @@ Open **Knowledge Base** in the dashboard navigation to add or upload, preview, e
 
 The parser allows 8 seconds for ordinary PDFs and up to 90 additional seconds for OCR. Unlock encrypted files first and split long scans into smaller PDFs. The backend discards each PDF after extraction. Sources belong to the signed-in owner's shop and are private by default, including older sources. Publish is an explicit action. Editing or replacing a published source updates its draft only; the previous approved snapshot remains live until **Publish edits** is chosen. Unpublishing clears that snapshot immediately, and deleting a source removes it from public answers. Replacing a PDF asks for confirmation because it overwrites the source's current draft text.
 
+### Save a conversation reply
+
+In **Leads**, open a visitor conversation. **Save Q&A to Knowledge Base** starts checked when the latest message is from the visitor. Uncheck it for personal replies. For a longer thread, choose which visitor message the answer addresses. **Send reply** saves the message and the private draft together. A follow-up after an owner message defaults to sending only.
+
+Choose **Review in Knowledge Base** to open the saved draft. Edit both the question and the full answer to remove names, contact information and case-specific details. Choose **Publish for widget** when the answer is suitable for everyone. The widget continues to use the approved pair until you publish edits or unpublish. Editing or deleting a source leaves the original conversation intact.
+
+The dashboard reuses a valid security token across tabs. If the server rejects a reply because the token expired, the dashboard requests a fresh token and retries once using the same message key. An expired login requires signing in again. To run the integration test, set `SHOPREPLY_TEST_MONGODB_URI` to an isolated MongoDB instance and run `node --test test/reply-knowledge.test.js` in `backend`.
+
 ### Free local search
 
 From `backend`, run `npm ci`, then `npm run test:local-search` and `npm run dev`. The install includes the English MiniLM sentence model (about 23 MB) and ONNX Runtime for CPU. Windows users need no GPU or additional server. On Linux x64, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` before installing to skip an optional GPU download. The first semantic query loads the model into memory. No paid API, model key or vector database is required. For local-only chat leave `SEMANTIC_MODEL_API_KEY` blank, `SHOPREPLY_AGENT_ENABLED=false` and `SHOPREPLY_WIDGET_PILOT_ENABLED=false`.
