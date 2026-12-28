@@ -1,3 +1,5 @@
+import { useChatMemory } from './useChatMemory.js'
+import { CatalogueResults, ChatMessages } from './ChatMessages.jsx'
 import { useEffect, useRef, useState } from 'react'
 import AssistedAppointmentRequest from './AssistedAppointmentRequest.jsx'
 import AssistedHandoffRequest from './AssistedHandoffRequest.jsx'
@@ -89,10 +91,11 @@ function Icon({ name, size = 18 }) {
 
 const pageHeadings = {
   insights: ['Business Insights', 'Review requests and frequently flagged questions. Callback totals exclude human handoffs.'],
-  dashboard: ['Shop setup', 'Manage your shop details and test your saved answers.'],
-  knowledge: ['Knowledge Base', 'Save plain-text details your assistant can use when FAQs do not cover a question.'],
+  dashboard: ['Shop setup', 'Update your shop name and frequently asked questions.'],
+  preview: ['Chat preview', 'Test your assistant privately with saved answers and your customer catalogue.'],
+  knowledge: ['Knowledge Base', 'Add answers, notes or PDFs and choose what customers can see.'],
   knowledgeGaps: ['Knowledge Gaps', 'Review flagged questions and mark them resolved after adding an answer.'],
-  catalogue: ['Catalogue', 'Manage products, services, and prices for your private agent.'],
+  catalogue: ['Catalogue', 'Manage your products, services and prices. Choose what customers can see.'],
   widget: ['Embed widget', 'Choose what visitors can ask and install the widget on your site.'],
   leads: ['Leads', 'Review callback requests and reply to visitors who asked for help.'],
   conversation: ['Visitor conversation', 'Reply to a visitor’s request for help.'],
@@ -382,6 +385,7 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
         <label className="field-label" htmlFor="source-title">Source title</label>
         <input id="source-title" value={title} onChange={(event) => { setTitle(event.target.value); setMessage(''); setError('') }} maxLength={120} placeholder="e.g. Services and prices" required disabled={isSaving} />
         <label className="field-label" htmlFor="source-content">Plain-text information</label>
+        <p className="widget-note">You can paste several Q&amp;As here. Start each question with “Q:” and each answer on the next line with “A:”.</p>
         <textarea id="source-content" value={content} onChange={(event) => { setContent(event.target.value); setMessage(''); setError('') }} maxLength={20000} rows={7} placeholder="Add details customers may ask about…" required disabled={isSaving} />
         <div className="knowledge-form-footer"><span>{content.length.toLocaleString()} / 20,000 characters</span><button className="save-button" type="submit" disabled={isSaving || !title.trim() || !content.trim()}>{isSaving ? 'Saving…' : 'Save source'} <span>→</span></button></div>
       </form>
@@ -438,6 +442,7 @@ function EmbedWidgetPage({ csrfToken }) {
   const [widgetId, setWidgetId] = useState('')
   const [savedFaqs, setSavedFaqs] = useState([])
   const [enabled, setEnabled] = useState(false)
+  const [replyEmailSetup, setReplyEmailSetup] = useState(null)
   const [callbackRequestsEnabled, setCallbackRequestsEnabled] = useState(false)
   const [appointmentRequestsEnabled, setAppointmentRequestsEnabled] = useState(false)
   const [shopTimezone, setShopTimezone] = useState('')
@@ -469,6 +474,7 @@ function EmbedWidgetPage({ csrfToken }) {
         setSavedFaqs(normalizeFaqs(shopPayload.shop.faqs))
         setWidgetId(widgetPayload.widget.publicWidgetId)
         setEnabled(widgetPayload.widget.enabled)
+        setReplyEmailSetup(widgetPayload.widget.replyEmailSetup)
         setCallbackRequestsEnabled(widgetPayload.widget.callbackRequestsEnabled)
         setAppointmentRequestsEnabled(widgetPayload.widget.appointmentRequestsEnabled)
         setShopTimezone(widgetPayload.widget.timezone || '')
@@ -556,6 +562,15 @@ function EmbedWidgetPage({ csrfToken }) {
         <form className="widget-settings-form" onSubmit={saveSettings}>
           <label className="widget-toggle"><input type="checkbox" checked={enabled} onChange={(event) => { setEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving} /><span><strong>Enable public widget</strong><small>Visitors can see published FAQs and approved Knowledge Base answers.</small></span></label>
           <label className="widget-toggle"><input type="checkbox" checked={callbackRequestsEnabled} onChange={(event) => { setCallbackRequestsEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving || !enabled} /><span><strong>Allow callback requests</strong><small>Visitors can submit their contact details for this request only.</small></span></label>
+          {callbackRequestsEnabled && replyEmailSetup && <aside className="reply-email-note">
+            <strong>Ask a person · Email replies</strong>
+            {!replyEmailSetup.ready
+              ? <p>Setup incomplete. Run <code>npm.cmd run email:setup</code> in the backend folder, then restart the backend. Check {replyEmailSetup.missing.join(', ')}.</p>
+              : <>
+                <p>{replyEmailSetup.testSender ? 'Test sender. Only the email address on your Resend account can receive messages.' : 'Email settings are present. Visitors must confirm their address before receiving future replies.'}</p>
+                {replyEmailSetup.local && <p>Open email links on the computer running ShopReply.</p>}
+              </>}
+          </aside>}
           <div className="timezone-field">
             <label className="field-label" htmlFor="shop-timezone">Shop timezone (IANA)</label>
             <input id="shop-timezone" className="widget-timezone-input" value={shopTimezone} onChange={(event) => { setShopTimezone(event.target.value); setMessage(''); setError('') }} placeholder="e.g. Asia/Kolkata" maxLength={100} disabled={isSaving} />
@@ -891,6 +906,7 @@ function App() {
   const gapReviewOpen = knowledgeGap?.status === 'reviewing'
   const currentAppointmentOffer = useRef(null)
   const previewRequest = useRef(null)
+  const { chatId, resetChat } = useChatMemory()
   const [messages, setMessages] = useState([
     { role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' },
   ])
@@ -983,6 +999,7 @@ function App() {
       setSavedName('')
       setSavedFaqs([])
       setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
+      resetChat()
       setUseAgentPreview(false)
       setIsLoading(true)
     } catch (error) {
@@ -1011,6 +1028,7 @@ function App() {
     setSavedName('')
     setSavedFaqs([])
     setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
+    resetChat()
     setUseAgentPreview(false)
     currentAppointmentOffer.current = null
     setAppointmentOffer(null)
@@ -1064,6 +1082,15 @@ function App() {
     }
   }
 
+  function startPreviewChat() {
+    resetChat()
+    setMessages(current => current.slice(0, 1))
+    setQuestion('')
+    setHandoff(null)
+    setKnowledgeGap(null)
+    setAppointmentSent(false)
+  }
+
   async function sendQuestion(event, presetQuestion) {
     event?.preventDefault()
     const submitted = (presetQuestion ?? question).trim()
@@ -1083,13 +1110,13 @@ function App() {
         method: 'POST',
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ question: submitted, ...(useAgentPreview ? { agentMode: true } : {}) }),
+        body: JSON.stringify({ question: submitted, chatId: chatId(), ...(useAgentPreview ? { agentMode: true } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (controller.signal.aborted) return
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       const language = Object.hasOwn(privatePreviewReceipts, payload.replyLanguage) ? payload.replyLanguage : 'en'
-      setMessages((current) => [...current, { role: 'assistant', language, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
+      setMessages((current) => [...current, { role: 'assistant', language, catalogue: payload.catalogue, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
       if (useAgentPreview && payload.handoffOffered === true) {
         setHandoff({ question: submitted, language, idempotencyKey: crypto.randomUUID(), status: 'offered' })
       }
@@ -1140,7 +1167,7 @@ function App() {
         <nav className="side-nav" aria-label="Main navigation">
           <span className="nav-label">Manage shop</span>
           <a href="#setup" onClick={() => setActivePage('dashboard')} className={`nav-item ${activePage === 'dashboard' ? 'active' : ''}`}><span className="nav-icon"><Icon name="shop" /></span>Shop setup</a>
-          <a href="#preview" onClick={() => setActivePage('dashboard')} className="nav-item"><span className="nav-icon"><Icon name="chat" /></span>Chat preview</a>
+          <a href="#preview" onClick={() => setActivePage('preview')} className={activePage === 'preview' ? 'nav-item active' : 'nav-item'}><span className="nav-icon"><Icon name="chat" /></span>Chat preview</a>
           <a href="#knowledge-base" onClick={() => setActivePage('knowledge')} className={`nav-item ${activePage === 'knowledge' ? 'active' : ''}`}><span className="nav-icon"><Icon name="knowledge" /></span>Knowledge Base</a>
           <a href="#knowledge-gaps" onClick={() => setActivePage('knowledgeGaps')} className={`nav-item ${activePage === 'knowledgeGaps' ? 'active' : ''}`}><span className="nav-icon"><Icon name="gaps" /></span>Knowledge Gaps</a>
           <a href="#catalogue" onClick={() => setActivePage('catalogue')} className={`nav-item ${activePage === 'catalogue' ? 'active' : ''}`}><span className="nav-icon"><Icon name="catalogue" /></span>Catalogue</a>
@@ -1153,7 +1180,7 @@ function App() {
 
         <nav className="mobile-page-nav" aria-label="Dashboard pages">
           <button type="button" className={activePage === 'dashboard' ? 'active' : ''} onClick={() => setActivePage('dashboard')}><Icon name="shop" />Shop setup</button>
-          <a href="#preview" onClick={() => setActivePage('dashboard')}><Icon name="chat" />Chat preview</a>
+          <button type="button" className={activePage === 'preview' ? 'active' : ''} onClick={() => setActivePage('preview')}><Icon name="chat" />Chat preview</button>
           <button type="button" className={activePage === 'knowledge' ? 'active' : ''} onClick={() => setActivePage('knowledge')}><Icon name="knowledge" />Knowledge Base</button>
           <button type="button" className={activePage === 'knowledgeGaps' ? 'active' : ''} onClick={() => setActivePage('knowledgeGaps')}><Icon name="gaps" />Knowledge Gaps</button>
           <button type="button" className={activePage === 'catalogue' ? 'active' : ''} onClick={() => setActivePage('catalogue')}><Icon name="catalogue" />Catalogue</button>
@@ -1203,10 +1230,11 @@ function App() {
 
           {activePage === 'dashboard' && (loadError || saveError) && <div className="api-alert" role="alert">{[loadError, saveError].filter(Boolean).join(' ')}</div>}
 
-          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage refreshCsrf={refreshCsrf} onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : <div className="workspace-grid">
+          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage refreshCsrf={refreshCsrf} onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : activePage === 'dashboard' ? (
             <section className="setup-panel" id="setup" aria-labelledby="setup-title">
-              <div className="section-heading">
-                <h2 id="setup-title">Shop details</h2>
+              <div className="section-heading shop-identity">
+                <span className="brand-mark" aria-hidden="true"><Icon name="shop" size={25} /></span>
+                <div><h2 id="setup-title">{draftName.trim() || 'Your shop'}</h2><p>Shop details</p></div>
               </div>
 
               <form id="shop-details" onSubmit={saveSettings}>
@@ -1234,14 +1262,13 @@ function App() {
                 </div>
               </form>
             </section>
-
+          ) : (
             <section className="preview-panel" id="preview" aria-labelledby="preview-title">
               <div className="preview-heading">
-                <h2 id="preview-title">Chat preview</h2>
+                <h2 id="preview-title">Test conversation</h2>
                 <label className="agent-preview-toggle"><input type="checkbox" checked={useAgentPreview} disabled={isTyping || reviewInProgress} onChange={(event) => {
                   setUseAgentPreview(event.target.checked)
-                  setHandoff(null)
-                  setKnowledgeGap(null)
+                  startPreviewChat()
                 }} aria-label="Use the opt-in agent preview" /> Agent preview</label>
               </div>
               {appointmentOffer && <AssistedAppointmentRequest offer={appointmentOffer} csrfToken={csrfToken}
@@ -1266,25 +1293,26 @@ function App() {
                 <div className="chat-header">
                   <div className="bot-avatar"><Icon name="chat" size={17} /></div>
                   <div className="bot-name"><strong>{savedName || 'Your shop'}</strong><span><i /> We’re here to help</span></div>
+                  {messages.length > 1 && <button className="new-chat" type="button" disabled={isTyping || reviewInProgress} onClick={startPreviewChat}>New chat</button>}
                 </div>
-                <div className="chat-messages" aria-live="polite">
+                <ChatMessages className="chat-messages" messages={messages} pending={isTyping}>
                   {messages.map((message, index) => (
                     <div className={`message-row ${message.role}`} key={`${index}-${message.role}`}>
                       {message.role === 'assistant' && <span className="message-avatar"><Icon name="chat" size={12} /></span>}
-                      <div className="message-bubble" lang={message.language}>{message.text}</div>
+                      {message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <div className="message-bubble" lang={message.language}>{message.text}</div>}
                     </div>
                   ))}
                   {isTyping && <div className="message-row assistant"><span className="message-avatar"><Icon name="chat" size={12} /></span><div className="message-bubble typing"><i /><i /><i /></div></div>}
-                </div>
-                <div className="suggested-questions"><span>Try asking</span><div className="suggestion-list">{savedFaqs.filter((faq) => faq.question).slice(0, 2).map((faq, index) => <button type="button" key={`${index}-${faq.question}`} disabled={reviewInProgress} onClick={(event) => sendQuestion(event, faq.question)}>{faq.question}</button>)}</div></div>
+                </ChatMessages>
+                <div className="suggested-questions"><span>Try asking</span><div className="suggestion-list"><button type="button" disabled={reviewInProgress || isTyping} onClick={event => sendQuestion(event, 'Show me the catalogue')}>Show catalogue</button>{savedFaqs.filter((faq) => faq.question).slice(0, 2).map((faq, index) => <button type="button" key={`${index}-${faq.question}`} disabled={reviewInProgress} onClick={(event) => sendQuestion(event, faq.question)}>{faq.question}</button>)}</div></div>
                 <form className="chat-input" onSubmit={sendQuestion}>
                   <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask us anything..." aria-label="Type a customer question" disabled={isLoading || Boolean(loadError) || reviewInProgress} />
                   <button type="submit" disabled={!question.trim() || isTyping || isLoading || Boolean(loadError) || reviewInProgress} aria-label="Send message"><Icon name="send" size={17} /></button>
                 </form>
               </div>
-              <p className="preview-note">This private preview uses your saved answers.</p>
+              <p className="preview-note">Standard preview uses saved FAQs, Knowledge Base drafts and items visible to customers.</p>
             </section>
-          </div>}
+          )}
 
           <footer className="page-footer"><span>© 2025 ShopReply</span><div><a href="#setup">Help center</a><a href="#setup">Privacy</a><a href="#setup">Terms</a></div></footer>
         </div>

@@ -44,6 +44,8 @@ const conversationSchema = new mongoose.Schema({
   emailConsentAt: Date,
   verificationHash: String,
   verificationExpiresAt: Date,
+  verificationAttemptAt: Date,
+  verificationResends: Number,
   verifiedAt: Date,
   continuationHash: String,
   tokenHash: { type: String, required: true, match: /^[a-f0-9]{64}$/ },

@@ -106,3 +106,61 @@ test('verified conversation mail, independent retry and isolation', async () => 
   await Shop.updateOne({'conversations._id':expired},{$set:{'conversations.$.verificationExpiresAt':new Date(0)}})
   await request(app).post(path.replace(id,expired)+'/verify-email').set(header,mailbox.get('verify-'+expired).text.split('.').at(-1)).expect(404)
 })
+
+test('missing settings are detected before opt-in, failed delivery recovers on the same thread', async () => {
+  const a = await owner()
+  const base = '/api/public/widgets/' + a.widget
+  const token = randomBytes(32).toString('hex')
+  const ask = () => request(app).post(base + '/callback-requests').set('Idempotency-Key', randomUUID())
+    .send({ name:'Test', phone:'5550100100', question:'How long is the workshop?', consent:true, type:'human_handoff',
+      conversationToken:token, email:'test@example.test', emailConsent:true })
+  const transport = app.locals.mailTransport
+  const secret = process.env.SHOPREPLY_EMAIL_SECRET
+  delete process.env.SHOPREPLY_EMAIL_SECRET
+  const info = await request(app).get(base).expect(200)
+  assert.equal(info.body.replyEmailEnabled, false)
+  assert.ok(!info.text.includes('SHOPREPLY'))
+  await ask().expect(503)
+  process.env.SHOPREPLY_EMAIL_SECRET = secret
+  assert.equal((await request(app).get(base)).body.replyEmailEnabled, true)
+  app.locals.mailTransport = async () => { throw Error() }
+  const created = (await ask().expect(201)).body
+  assert.equal(created.emailVerification, 'failed')
+  app.locals.mailTransport = transport
+  const id = created.conversationId
+  const path = base + '/conversations/' + id
+  const header = 'X-Conversation-Token'
+  const retry = (value = token) => request(app).post(path + '/resend-verification').set(header, value).send({ email: 'other@example.test' })
+  const ready = () => Shop.updateOne({ 'conversations._id':id }, { $set:{ 'conversations.$.verificationAttemptAt':new Date(Date.now()-61000) } })
+  const before = attempts
+  await retry('a'.repeat(64)).expect(404)
+  assert.ok((await retry().expect(200)).body.verification.retryAfter > 0)
+  assert.equal(attempts, before)
+  await ready()
+  const results = await Promise.all([retry().expect(200), retry().expect(200)])
+  assert.equal(results.filter(result => result.body.verification.attempted).length, 1)
+  assert.equal(attempts, before + 1)
+  const first = mailbox.get('verify-' + id + '-1')
+  assert.equal(first.to, 'test@example.test')
+  const proof = first.text.split('.').at(-1)
+  const verify = code => request(app).post(path+'/verify-email').set(header,code)
+  await ready()
+  await retry().expect(200)
+  await verify(proof).expect(404)
+  const second = mailbox.get('verify-' + id + '-2')
+  await ready()
+  app.locals.mailTransport = async () => { throw Error() }
+  assert.equal((await retry().expect(200)).body.verification.state, 'failed')
+  app.locals.mailTransport = transport
+  await ready()
+  assert.equal((await retry().expect(200)).body.verification.remaining, 0)
+  await verify(second.text.split('.').at(-1)).expect(204)
+  assert.equal((await retry().expect(200)).body.verification.state, 'verified')
+  const thread = await request(app).get(path).set(header,token).expect(200)
+  assert.equal(thread.body.verification.state, 'verified')
+  assert.ok(!thread.text.includes('test@example.test'))
+  assert.equal(attempts, before+2)
+  const saved = await Shop.findOne({publicWidgetId:a.widget}).lean()
+  assert.equal(saved.leads.length, 1)
+  assert.equal(saved.conversations.length, 1)
+})

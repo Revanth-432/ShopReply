@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { answerFromShop, answerFromPublishedFaqs, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from '../src/services/knowledgeSearch.js'
+import { answerFromPublishedShop, answerFromShop, answerFromPublishedFaqs, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from '../src/services/knowledgeSearch.js'
 
 const hours = { question: 'What are your opening hours?', answer: 'We’re open Monday to Saturday, 10 am to 7 pm.' }
 const payment = 'We accept cash, UPI, debit cards and credit cards.'
@@ -59,4 +59,13 @@ test('owner preview uses drafts while visitors see only published answers', asyn
   assert.equal(await answerFromShop('Where is your shop?', shop, noModel), location.answer)
   assert.match(await answerFromShop('Hello!', shop, noModel), /Hi!/)
   assert.equal(ask(dog, shop.faqs, shop.knowledgeSources), pets)
+})
+
+test('paste multiple Q&A pairs in one source and use the published snapshot for visitors', async () => {
+  const content = 'Q: Can I bring my dog?\nA: Dogs are welcome.\n\nQ: Do you sell gift cards?\nA: Ask at reception.'
+  const source = { title: 'Policies', content, published: true, publishedContent: content.replace('Dogs are welcome.', 'Service animals only.') }
+  assert.equal(await answerFromShop('Can I bring my dog?', { knowledgeSources: [source] }), 'Dogs are welcome.')
+  assert.equal(await answerFromPublishedShop('Can I bring my dog?', [], [source]), 'Service animals only.')
+  assert.equal(await answerFromPublishedShop('Do you sell gift cards?', [], [source]), 'Ask at reception.')
+  assert.ok(!await answerFromPublishedShop('Do you sell gift cards?', [], [{ ...source, published: false }]))
 })

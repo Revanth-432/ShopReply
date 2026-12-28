@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { alertSettings, requestAlertCode, sendOwnerAlert, verifyAlertCode } from './services/ownerAlerts.js'
 import { appointmentTokenHash, notificationView, notifyDecision, prepareNotification, receiptToken, verifyAppointmentEmail } from './services/appointmentEmail.js'
-import { digest as hashConversationToken, deliver, deliveryView, invite, verification, verify } from './services/conversationEmail.js'
+import { digest as hashConversationToken, deliver, deliveryView, emailConfiguration, invite, resendVerification, verification, verificationView, verify } from './services/conversationEmail.js'
 import bcrypt from 'bcryptjs'
 import MongoStore from 'connect-mongo'
 import dotenv from 'dotenv'
@@ -18,6 +18,7 @@ import KnowledgeGap from './models/KnowledgeGap.js'
 import Shop from './models/Shop.js'
 import User from './models/User.js'
 import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadEdit } from './services/leadAgent.js'
+import { answerWithMemory } from './services/chatMemory.js'
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
@@ -385,6 +386,7 @@ function serializeOwnerWidget(shop) {
     .filter((index) => index >= 0)
   return {
     publicWidgetId: shop.publicWidgetId,
+    replyEmailSetup: emailConfiguration(process.env, app.locals.mailTransport),
     enabled: Boolean(shop.widgetEnabled),
     callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
     appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled),
@@ -474,6 +476,14 @@ const callbackRequestLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   message: { error: 'Too many callback requests. Please try again shortly.' },
+})
+
+const resendVerificationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many verification attempts. Please wait a minute.' },
 })
 
 const publicConversationLimiter = rateLimit({
@@ -619,8 +629,8 @@ app.put('/api/shop', requireOwner, requireCsrf, requireDatabase, async (req, res
   }
 })
 
-function serializeCatalogueItem({ _id, name, type, description, pricePaise, published }) {
-  return { id: _id.toString(), name, type, description, pricePaise, published }
+function serializeCatalogueItem({ _id, name, type, description, pricePaise, published, customerVisible = false }) {
+  return { id: _id.toString(), name, type, description, pricePaise, published, customerVisible }
 }
 
 app.get('/api/catalogue', requireOwner, requireDatabase, async (req, res) => {
@@ -634,11 +644,13 @@ app.get('/api/catalogue', requireOwner, requireDatabase, async (req, res) => {
 })
 
 app.post('/api/catalogue', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
-  const item = CatalogueItemInput.safeParse(req.body)
+  const { customerVisible = false, ...input } = req.body || {}
+  if (typeof customerVisible !== 'boolean') return res.status(400).json({ error: 'Choose a valid visibility.' })
+  const item = CatalogueItemInput.safeParse(input)
   if (!item.success) return res.status(400).json({ error: 'Enter a name, type, description, and valid INR price with up to two decimal places.' })
   try {
     const shop = await getOrCreateOwnerShop(req.session.ownerId)
-    const created = await CatalogueItem.create({ ...item.data, shopId: shop._id, published: false })
+    const created = await CatalogueItem.create({ ...item.data, shopId: shop._id, published: customerVisible, customerVisible })
     return res.status(201).json({ item: serializeCatalogueItem(created) })
   } catch {
     return res.status(503).json({ error: 'Could not add the catalogue item. Please try again.' })
@@ -667,9 +679,11 @@ app.patch('/api/catalogue/:itemId', requireOwner, requireCsrf, requireDatabase, 
 
 app.patch('/api/catalogue/:itemId/publication', requireOwner, requireCsrf, requireDatabase, (req, res) => {
   if (!mongoose.isObjectIdOrHexString(req.params.itemId)) return res.status(404).json({ error: 'Catalogue item not found.' })
-  const { published } = req.body || {}
-  if (typeof published !== 'boolean') return res.status(400).json({ error: 'Choose whether to publish this item.' })
-  return updateCatalogueItem(req, res, { published })
+  const { published, customerVisible = false } = req.body || {}
+  if (typeof published !== 'boolean' || typeof customerVisible !== 'boolean' || (customerVisible && !published)) {
+    return res.status(400).json({ error: 'Choose a valid visibility.' })
+  }
+  return updateCatalogueItem(req, res, { published, customerVisible })
 })
 
 function serializeKnowledgeGap({ _id, question, count, lastSeenAt, status }) {
@@ -1387,43 +1401,44 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Diagnostic-Id', diagnosticId)
     const agentRequested = req.body?.agentMode === true
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Agent-Request', agentRequested ? 'requested' : 'standard')
-    if (agentRequested) {
-      const config = readOwnerAgentConfiguration()
-      const outcome = ownerAgentRequestDisposition(req.body, config)
-      if (outcome === 'disabled' || outcome === 'missing_api_key') {
-        reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config)
-        return res.json({
-          answer: await answerFromShop(question, shop, undefined, diagnosticId),
-          agentStatus: outcome,
-          agentMessage: outcome === 'disabled'
-            ? 'Agent preview is disabled in the backend; showing the standard preview.'
-            : 'The agent Gemini key is not configured in the backend; showing the standard preview.',
-        })
-      }
-      const result = await runOwnerAgentWithFallback(
-        { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs).invoke(question) },
-        () => answerFromShop(question, shop, undefined, diagnosticId),
-      )
-      reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config)
-      if (result.agentStatus !== 'used') {
-        result.agentStatus = 'agent_failure'
-        result.agentMessage = 'The agent call failed; showing the standard preview.'
-      }
-      if (result.appointmentSlot) {
-        const { serviceName, slotStart, timezone } = result.appointmentSlot
-        delete result.appointmentSlot
-        if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
-          const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
-          result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
-        }
-      }
-      if (result.knowledgeGapOffered) {
-        delete result.knowledgeGapOffered
-        result.knowledgeGapOffer = createKnowledgeGapOffer(shop._id, req.sessionID, sessionSecret)
-      }
-      return res.json(result)
+    const config = agentRequested ? readOwnerAgentConfiguration() : null
+    const outcome = agentRequested ? ownerAgentRequestDisposition(req.body, config) : null
+    if (!agentRequested || outcome === 'disabled' || outcome === 'missing_api_key') {
+      const result = await answerWithMemory({
+        shop, scope: 'preview:' + req.sessionID, chatId: req.body.chatId, question,
+        knowledge: query => answerFromShop(query, shop, undefined, diagnosticId),
+      })
+      if (!agentRequested) return res.json(result)
+      reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config)
+      return res.json({
+        ...result, agentStatus: outcome,
+        agentMessage: outcome === 'disabled'
+          ? 'Agent preview is disabled in the backend; showing the standard preview.'
+          : 'The agent Gemini key is not configured in the backend; showing the standard preview.',
+      })
     }
-    res.json({ answer: await answerFromShop(question, shop, undefined, diagnosticId) })
+    const result = await runOwnerAgentWithFallback(
+      { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs).invoke(question) },
+      () => answerFromShop(question, shop, undefined, diagnosticId),
+    )
+    reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config)
+    if (result.agentStatus !== 'used') {
+      result.agentStatus = 'agent_failure'
+      result.agentMessage = 'The agent call failed; showing the standard preview.'
+    }
+    if (result.appointmentSlot) {
+      const { serviceName, slotStart, timezone } = result.appointmentSlot
+      delete result.appointmentSlot
+      if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
+        const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
+        result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
+      }
+    }
+    if (result.knowledgeGapOffered) {
+      delete result.knowledgeGapOffered
+      result.knowledgeGapOffer = createKnowledgeGapOffer(shop._id, req.sessionID, sessionSecret)
+    }
+    return res.json(result)
   } catch (error) {
     console.error('Could not generate chat preview:', error.message)
     res.status(503).json({ error: 'Could not load chat preview from your shop data.' })
@@ -1436,7 +1451,8 @@ app.get('/api/public/widgets/:widgetId', publicWidgetLimiter, requireDatabase, a
   try {
     const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
-    res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
+    res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
+      ...(shop.callbackRequestsEnabled && { replyEmailEnabled: emailConfiguration(process.env, app.locals.mailTransport).ready }), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
   } catch (error) {
     console.error('Could not load public widget:', error.message)
     res.status(503).json({ error: publicWidgetUnavailable })
@@ -1470,6 +1486,9 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
     if (!privatePreview && type === 'human_handoff' && req.body.emailConsent === true) {
       const address = z.string().trim().max(254).email().safeParse(req.body.email)
       if (!address.success) return res.status(400).json({ error: 'Enter a valid email address for replies.' })
+      if (!emailConfiguration(process.env, app.locals.mailTransport).ready) {
+        return res.status(503).json({ error: 'Email is unavailable. Uncheck email to send your question and continue in chat.' })
+      }
       invitation = verification(address.data)
     }
     const leadId = new mongoose.Types.ObjectId()
@@ -1489,7 +1508,7 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
       _id: conversationId,
       leadId,
       tokenHash,
-      ...invitation?.fields,
+      ...(invitation && { ...invitation.fields, verificationAttemptAt: new Date() }),
       messages: [{ sender: 'visitor', text: question.trim(), idempotencyKey, createdAt: new Date() }],
     } : null
     const query = { ...scope, leads: { $not: { $elemMatch: { idempotencyKey } } } }
@@ -1510,7 +1529,8 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
           if (!duplicateConversation || (!privatePreview && duplicateConversation.tokenHash !== tokenHash)) {
             return res.status(409).json({ error: privatePreview ? 'This handoff request was already submitted. Check Leads to continue.' : 'This handoff request was already submitted. Refresh the widget to continue.' })
           }
-          return res.status(200).json({ success: true, conversationId: duplicateConversation._id.toString() })
+          return res.status(200).json({ success: true, conversationId: duplicateConversation._id.toString(),
+            emailVerification: verificationView(duplicateConversation)?.state })
         }
         return res.status(200).json({ success: true })
       }
@@ -1528,6 +1548,19 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
     res.status(503).json({ error: 'Could not save your request. Please try again.' })
   }
 }
+
+app.post('/api/public/widgets/:widgetId/conversations/:conversationId/resend-verification', resendVerificationLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, conversationId } = req.params
+  const token = req.get('X-Conversation-Token') || ''
+  if (!widgetIdPattern.test(widgetId) || !mongoose.isObjectIdOrHexString(conversationId) || !/^[a-f0-9]{64}$/i.test(token)) {
+    return res.sendStatus(404)
+  }
+  try {
+    const result = await resendVerification(widgetId, conversationId, token, app.locals.mailTransport)
+    if (!result) return res.sendStatus(404)
+    return res.set('Cache-Control', 'no-store').json({ verification: result })
+  } catch { return res.sendStatus(503) }
+})
 
 app.post('/api/public/widgets/:widgetId/conversations/:conversationId/verify-email', publicConversationLimiter, requireDatabase, async (req, res) => {
   const { widgetId, conversationId } = req.params
@@ -1553,7 +1586,8 @@ app.get('/api/public/widgets/:widgetId/conversations/:conversationId', publicCon
     }).select('conversations')
     const conversation = shop?.conversations.find((item) => item._id.toString() === conversationId)
     if (!conversation) return res.status(404).json({ error: 'Conversation not found.' })
-    res.json({ messages: serializeConversation(conversation).messages })
+    res.json({ messages: serializeConversation(conversation).messages,
+      ...(conversation.tokenHash === hashConversationToken(token) && { verification: verificationView(conversation) }) })
   } catch {
     console.error('Could not load public conversation.')
     res.status(503).json({ error: 'Could not load this conversation. Please try again.' })
@@ -1781,16 +1815,22 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
   if (!question) return res.status(400).json({ error: 'Enter a question.' })
   if (question.length > 500) return res.status(400).json({ error: 'Questions can be up to 500 characters.' })
   try {
-    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources')
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources appointmentRequestsEnabled availabilityEnabled availabilityServiceName')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
-    const { faqs: publishedFaqs, sources: publishedSources } = publishedKnowledge(shop)
-    let answer = await answerFromPublishedShop(question, publishedFaqs, publishedSources)
-    if (!answer && req.body.installTest === true) {
-      answer = await widgetPilot(widgetId, question, publishedSources, readOwnerAgentConfiguration())
-    } else if (!answer && process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
-      pilotReason('missing_install_marker')
-    }
-    res.json({ shopName: shop.shopName, answer: answer || noKnowledgeAnswer })
+    const { faqs, sources } = publishedKnowledge(shop)
+    const result = await answerWithMemory({
+      shop, scope: 'widget:' + widgetId, chatId: req.body.chatId, question,
+      async knowledge(query) {
+        const answer = await answerFromPublishedShop(query, faqs, sources)
+        if (answer || query !== question) return answer
+        if (req.body.installTest === true) return widgetPilot(widgetId, question, sources, readOwnerAgentConfiguration())
+        if (process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
+          pilotReason('missing_install_marker')
+        }
+        return null
+      },
+    })
+    res.json({ shopName: shop.shopName, ...result })
   } catch (error) {
     console.error('Could not answer public widget question:', error.message)
     res.status(503).json({ error: publicWidgetUnavailable })

@@ -1,3 +1,5 @@
+import { useChatMemory } from './useChatMemory.js'
+import { CatalogueResults, ChatMessages } from './ChatMessages.jsx'
 import { VisitorConversation } from './VisitorConversation.jsx'
 import { useEffect, useRef, useState } from 'react'
 import AppointmentRequestForm from './AppointmentRequestForm.jsx'
@@ -9,6 +11,7 @@ export default function Widget({ widgetId }) {
   const [shopName, setShopName] = useState('')
   const [question, setQuestion] = useState('')
   const [messages, setMessages] = useState([])
+  const { chatId, resetChat } = useChatMemory()
   const [isLoading, setIsLoading] = useState(true)
   const [isSending, setIsSending] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
@@ -31,6 +34,7 @@ export default function Widget({ widgetId }) {
   const idempotencyKey = useRef('')
   const handoffToken = useRef('')
   const [conversation, setConversation] = useState(null)
+  const [replyEmailEnabled, setReplyEmailEnabled] = useState(false)
   const [email, setEmail] = useState('')
   const [emailConsent, setEmailConsent] = useState(false)
   const appointmentAttempt = useRef(null)
@@ -69,6 +73,7 @@ export default function Widget({ widgetId }) {
         if (!response.ok) throw new Error(payload.error || 'This chat is unavailable right now.')
         setShopName(payload.shopName)
         setCallbackEnabled(Boolean(payload.callbackRequestsEnabled))
+        setReplyEmailEnabled(Boolean(payload.replyEmailEnabled))
         setAppointmentEnabled(Boolean(payload.appointmentRequestsEnabled))
         setAppointmentAvailability(Boolean(payload.availabilityEnabled))
         setAvailabilityServiceName(payload.availabilityEnabled ? payload.availabilityServiceName || '' : '')
@@ -110,6 +115,13 @@ export default function Widget({ widgetId }) {
     return () => controller.abort()
   }, [appointmentDate, appointmentAvailability, showAppointmentForm, widgetId])
 
+  function startBotChat() {
+    resetChat()
+    setMessages(current => current.slice(0, 1))
+    setQuestion('')
+    setError('')
+  }
+
   async function sendQuestion(event) {
     event.preventDefault()
     const submitted = question.trim()
@@ -122,7 +134,7 @@ export default function Widget({ widgetId }) {
         method: 'POST',
         credentials: 'omit',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: submitted, ...(window.location.hash === '#install-test' ? { installTest: true } : {}) }),
+        body: JSON.stringify({ question: submitted, chatId: chatId(), ...(window.location.hash === '#install-test' ? { installTest: true } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'This chat is unavailable right now.')
@@ -133,8 +145,8 @@ export default function Widget({ widgetId }) {
         ? `I couldn’t confirm that. Would you like to ask the team at ${payload.shopName}?`
         : `I couldn’t confirm that from ${payload.shopName}’s information. Try asking about a specific service or policy.`
       setMessages((current) => [...current, {
-        role: 'assistant', text: missing ? fallback : payload.answer,
-        ...(missing && canAsk ? { handoffQuestion: submitted } : {}),
+        role: 'assistant', requestedService: payload.requestedService, catalogue: payload.catalogue, text: missing ? fallback : payload.answer,
+        ...(missing && canAsk ? { handoffQuestion: payload.handoffQuestion || submitted } : {}),
       }])
     } catch (sendError) {
       if (sendError.message.includes('unavailable')) setUnavailable(true)
@@ -162,11 +174,8 @@ export default function Widget({ widgetId }) {
       if (!response.ok) throw new Error(payload.error || 'Could not submit your request.')
       setCallbackState(handoffMode ? 'Your request was sent to the shop.' : 'Your callback request was sent to the shop.')
       if (handoffMode && payload.conversationId) {
-        const acceptedConversation = { id: payload.conversationId, token: handoffToken.current }
+        const acceptedConversation = { id: payload.conversationId, token: handoffToken.current, verification: payload.emailVerification }
         setConversation(acceptedConversation)
-        if (payload.emailVerification) setCallbackState(current => current + (payload.emailVerification === 'pending'
-          ? ' Check your email and confirm within 15 minutes to receive future replies.'
-          : ' Email verification could not be sent. You can still chat here.'))
         setEmail('')
         setEmailConsent(false)
       }
@@ -224,18 +233,21 @@ export default function Widget({ widgetId }) {
         <header className="public-chat-header">
           <span className="public-chat-avatar" aria-hidden="true">{shopName ? shopName.slice(0, 1).toUpperCase() : 'S'}</span>
           <span className="public-chat-name"><strong>{isLoading ? 'ShopReply' : shopName || 'ShopReply'}</strong><small><i /> {unavailable ? 'Unavailable' : 'Here to help'}</small></span>
+          {!unavailable && messages.length > 1 && <button className="new-chat" type="button"
+            title="Start a new bot chat. Your requests and conversation with the shop stay open."
+            disabled={isSending || showCallbackForm || showAppointmentForm} onClick={startBotChat}>New chat</button>}
         </header>
         {unavailable ? <div className="public-chat-state" role="status">{error || 'This chat is unavailable right now.'}</div> : <>
-          <div className="public-chat-messages" aria-live="polite">
+          <ChatMessages className="public-chat-messages" messages={messages} pending={isSending}>
             {isLoading && <p className="public-chat-state">Loading chat…</p>}
-            {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}><p>{message.text}</p>{callbackEnabled && message.handoffQuestion && !conversation && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
+            {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}>{message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <p>{message.text}</p>}{callbackEnabled && message.handoffQuestion && !conversation && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
             {isSending && <div className="public-message assistant"><p>Thinking…</p></div>}
-          </div>
+          </ChatMessages>
           {callbackEnabled && <div className="public-callback-area">
             {callbackState && <p className="public-callback-success" role="status">{callbackState}</p>}
             {conversation && <VisitorConversation widgetId={widgetId} conversation={conversation} />}
             {!showCallbackForm ? <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(false); setShowCallbackForm(true) }}>Request a callback</button> : <ContactRequestForm
-              emailOption={handoffMode && { email, setEmail, emailConsent, setEmailConsent }}
+              emailOption={handoffMode && { enabled: replyEmailEnabled, email, setEmail, emailConsent, setEmailConsent }}
               handoff={handoffMode} busy={callbackBusy} error={callbackError} onSubmit={submitCallback}
               fields={{
                 name: { value: callbackName, set: setCallbackName }, phone: { value: callbackPhone, set: setCallbackPhone },
@@ -247,7 +259,12 @@ export default function Widget({ widgetId }) {
           {appointmentEnabled && <div className="public-callback-area">
             {statusLink && <AppointmentReceipt link={statusLink} />}
             {statusLink && verificationNote && <p role="status">{verificationNote}</p>}
-            {!showAppointmentForm ? <button className="public-callback-trigger" type="button" onClick={() => { setStatusLink(''); setShowAppointmentForm(true) }}>Request an appointment</button> : <AppointmentRequestForm
+            {!showAppointmentForm ? <button className="public-callback-trigger" type="button" onClick={() => {
+              const service = messages.at(-1)?.requestedService
+              if (service && !appointmentAvailability && !appointmentService) setAppointmentService(service)
+              setStatusLink('')
+              setShowAppointmentForm(true)
+            }}>Request an appointment</button> : <AppointmentRequestForm
               timezone={shopTimezone} name={appointmentName} setName={setAppointmentName} phone={appointmentPhone} setPhone={setAppointmentPhone}
               consent={appointmentConsent} setConsent={setAppointmentConsent} error={appointmentError} busy={appointmentBusy}
               emailOption={{ ...appointmentEmail, set: setAppointmentEmail }}

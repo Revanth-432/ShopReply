@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-const emptyItem = { name: '', type: 'product', description: '', price: '' }
+const emptyItem = { name: '', type: 'product', description: '', price: '', customerVisible: false }
 
 function formatPrice(pricePaise) {
   return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: pricePaise % 100 ? 2 : 0 }).format(pricePaise / 100)
@@ -64,7 +64,7 @@ export default function CataloguePage({ csrfToken }) {
   async function submit(event) {
     event.preventDefault()
     if (loading || busy) return
-    const saved = await save(editingId ? `/${editingId}` : '', editingId ? 'PATCH' : 'POST', draft, editingId ? 'Item updated.' : 'Item added as unpublished.')
+    const saved = await save(editingId ? `/${editingId}` : '', editingId ? 'PATCH' : 'POST', draft, editingId ? 'Item updated.' : draft.customerVisible ? 'Item added to customer chat.' : 'Item saved as a draft.')
     if (saved) resetDraft()
   }
 
@@ -78,7 +78,7 @@ export default function CataloguePage({ csrfToken }) {
 
   return (
     <section className="setup-panel catalogue-panel" aria-labelledby="catalogue-title">
-      <div className="section-heading"><div><h2 id="catalogue-title">{editingId ? 'Edit catalogue item' : 'Add catalogue item'}</h2><p>Published items appear in the opt-in private agent preview.</p></div></div>
+      <div className="section-heading"><div><h2 id="catalogue-title">{editingId ? 'Edit catalogue item' : 'Add catalogue item'}</h2><p>Customers can ask for your catalogue or look up an item by name. Changes to visible items go live when you save.</p></div></div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       <form className="knowledge-form catalogue-form" onSubmit={submit}>
         <label>Name<input id="catalogue-name" required maxLength={120} value={draft.name} onChange={(event) => change('name', event.target.value)} disabled={busy} /></label>
@@ -86,6 +86,7 @@ export default function CataloguePage({ csrfToken }) {
         <label>Short description<textarea required rows={3} maxLength={300} value={draft.description} onChange={(event) => change('description', event.target.value)} disabled={busy} /></label>
         <label>Price (INR)<input required inputMode="decimal" type="number" min="0" max="10000000" step="0.01" value={draft.price} onChange={(event) => change('price', event.target.value)} disabled={busy} /></label>
         <div className="knowledge-source-actions">
+          {!editingId && <label className="catalogue-publish"><input type="checkbox" checked={draft.customerVisible} disabled={busy} onChange={event => change('customerVisible', event.target.checked)} /> Show in customer chat</label>}
           <button className="save-button" type="submit" disabled={loading || busy}>{editingId ? 'Save changes' : 'Add item'}</button>
           {editingId && <button className="lead-conversation-link" type="button" onClick={resetDraft} disabled={busy}>Cancel edit</button>}
         </div>
@@ -94,14 +95,24 @@ export default function CataloguePage({ csrfToken }) {
       {loading ? <p className="knowledge-empty">Loading catalogue…</p> : items.length === 0 ? <p className="knowledge-empty">No catalogue items yet.</p> : (
         <div className="leads-list">{items.map((item) => (
           <article className="knowledge-source" key={item.id}>
-            <div className="knowledge-source-heading"><div><h4>{item.name}</h4><p className="widget-note">{item.type === 'service' ? 'Service' : 'Product'} · {formatPrice(item.pricePaise)}</p></div><span className="status" data-status={item.published ? 'Published' : 'Unpublished'}>{item.published ? 'Published' : 'Unpublished'}</span></div>
+            <div className="knowledge-source-heading"><div><h4>{item.name}</h4><p className="widget-note">{item.type === 'service' ? 'Service' : 'Product'} · {formatPrice(item.pricePaise)}</p></div><span className="status" data-status={item.published ? 'Published' : 'Unpublished'}>{item.customerVisible ? 'Customer chat' : item.published ? 'Agent only' : 'Draft'}</span></div>
             <p>{item.description}</p>
             <div className="knowledge-source-actions">
               <button className="lead-conversation-link" type="button" onClick={() => edit(item)} disabled={busy}>Edit</button>
-              <label className="catalogue-publish"><input type="checkbox" aria-label={`Publish ${item.name}`} checked={item.published} disabled={busy} onChange={(event) => {
-                const published = event.target.checked
-                save(`/${item.id}/publication`, 'PATCH', { published }, published ? 'Item published.' : 'Item unpublished.')
-              }} /> Publish</label>
+              <label className="item-visibility">Visibility
+                <select aria-label={'Visibility for ' + item.name} disabled={busy}
+                  value={item.customerVisible ? 'customers' : item.published ? 'agent' : 'draft'}
+                  onChange={event => {
+                    const visibility = event.target.value
+                    save('/' + item.id + '/publication', 'PATCH', {
+                      published: visibility !== 'draft', customerVisible: visibility === 'customers',
+                    }, visibility === 'customers' ? 'Visible in customer chat.' : 'Hidden from customers.')
+                  }}>
+                  <option value="draft">Draft</option>
+                  <option value="agent">Private agent only</option>
+                  <option value="customers">Customer chat</option>
+                </select>
+              </label>
             </div>
           </article>
         ))}</div>

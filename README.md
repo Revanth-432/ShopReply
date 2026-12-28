@@ -80,7 +80,17 @@ The dashboard reuses a valid security token across tabs. If the server rejects a
 
 From `backend`, run `npm ci`, then `npm run test:local-search` and `npm run dev`. The install includes the English MiniLM sentence model (about 23 MB) and ONNX Runtime for CPU. Windows users need no GPU or additional server. On Linux x64, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` before installing to skip an optional GPU download. The first semantic query loads the model into memory. No paid API, model key or vector database is required. For local-only chat leave `SEMANTIC_MODEL_API_KEY` blank, `SHOPREPLY_AGENT_ENABLED=false` and `SHOPREPLY_WIDGET_PILOT_ENABLED=false`.
 
-The public widget searches the shop’s published FAQs and Knowledge Base snapshots. Standard owner preview can also see drafts and shows the source title. Catalogue entries belong to the separate private agent. To answer a service question publicly, include the service in a published FAQ or Knowledge Base source.
+The public widget searches the shop’s published FAQs and Knowledge Base snapshots. Standard owner preview can also see drafts and shows the source title. For multiple Q&As in a single text source, use alternating lines starting with `Q:` and `A:`. Keep each answer on one line. Blank lines between pairs are fine. Publish the source when all the answers are ready for customers. Mixed notes use plain-text search.
+
+```text
+Q: Can I pay by card?
+A: We accept debit and credit cards.
+
+Q: Do you have parking?
+A: Free parking is available behind the shop.
+```
+
+**Shop setup** contains the shop name and three starter FAQs. Use **Chat preview** to test answers. The standard preview and public widget both check customer-visible catalogue items before looking up other answers. No external model or API key is needed for this lookup.
 
 Search checks exact answers and local text first. For other questions it can compare meaning using `all-MiniLM-L6-v2` on the backend. It returns a saved answer or passage. Weak and close matches go unanswered. The model cannot verify a price or confirm a service from related words alone. Semantic ranking skips sets over 128 candidates (including alternate phrasings), so use short focused sources. Text search still runs across the full published content. The in-memory cache holds up to 1,024 content vectors. The backend rebuilds eligible answers on each request, so unpublishing a source removes it from the next lookup.
 
@@ -143,14 +153,45 @@ In development, agent preview responses include `X-ShopReply-Agent-Request` (`re
 
 Run `npm run test:knowledge-gaps` from `backend` to check the workflow using mocked Gemini and isolated shops. Set `SHOPREPLY_TEST_MONGODB_URI` to use a local MongoDB instance for this test. Resolving a gap changes its status only. A later flag of the same normalized question updates the count and last seen time while preserving that status.
 
-### Catalogue and Sales Agent browser check
+### Customer catalogue
 
-1. Start both apps as above and sign in as a fictional shop owner. In **Catalogue**, add Haircut (Service, ₹400), Styling session (Service, ₹650), and Draft trim (Service, ₹300). Give each a short description. Confirm they all start unpublished, then turn on **Publish** for Haircut and Styling session.
+When adding an item, select **Show in customer chat** to publish it immediately. Otherwise it starts as a draft. On existing items choose **Visibility → Customer chat**. Items previously published to the private agent stay private until you change this setting. **Private agent only** hides an item from customers and the standard preview. **Draft** also hides it from the agent. Edits to visible items apply on the next question. An enabled widget is still required.
+
+Try “Show me the catalogue”, “What services do you offer?”, “Products under ₹500” and “How much is a haircut?”. Results show names, types, prices and descriptions, with more items available through **Show more**. The catalogue does not track live stock or appointment availability.
+
+### Follow-up questions in the widget and standard chat preview
+
+Start with **Agent preview** off. Make at least two services visible in customer chat, then try these in order.
+
+1. Ask “What services do you offer?” and “How much is it?” The assistant should ask which item you mean.
+2. Say “The second one”, then “How much does it cost?” and “How long does it take?” Prices and descriptions come from the current catalogue. A missing duration can be referred to the shop.
+3. Try “Anything cheaper?” to see lower-priced items of the same type. A question like “Under ₹500?” filters the previous results.
+4. For a selected service, “Can I book it?” points to the existing appointment form if enabled for that service. In the widget, open the form to review the service. Nothing is booked by a chat message alone.
+5. Try “What are your opening hours?” and “What about Sunday?” or “What payment methods do you accept?” and “And UPI?” Answers depend on the shop’s saved information.
+6. Click **New chat** and ask “How much is it?” again. The bot should ask which item. New chat only resets the bot. Existing human conversations and requests stay separate.
+
+### Telugu and Hindi typed in English letters
+
+Use the same English chat box with **Agent preview** off or in the public widget. Ask “mi store eppudu open?”, “mee shop ekkada undi?” or “aapki dukaan kab khulti hai?”. To try a follow-up, ask “hair spa unda?” and then “dani price entha?” with Hair Spa in the visible catalogue.
+
+Each message is checked locally for common Roman Telugu and Hindi expressions. Recognized questions use existing search and conversation memory. The widget still uses only published knowledge and visible catalogue items. Familiar replies use the same writing style. Custom answers and descriptions keep the shop’s wording. This covers common shopping questions and spelling variants. No language settings, extra packages or API keys are needed.
+
+From the backend, run `node --test test/mixed-chat.test.js` for the standalone checks. The API checks in `test/mixed-chat-api.test.js` also require an isolated `SHOPREPLY_TEST_MONGODB_URI`.
+
+### Chat memory and privacy
+
+The optional external agent is separate. The page keeps a random chat ID in memory. New chat, reload or a different tab starts fresh. The server scopes temporary MongoDB context to the shop and widget or signed-in preview. It stores up to 50 ordered catalogue references, the selected reference, or a topic or short service label from a shop answer. It does not archive the bot transcript. Context expires after 30 minutes of inactivity even if MongoDB has not yet removed it via its TTL index. New chats leave old context to expire. Requests without a valid chat ID remain stateless.
+
+Run `node --test test/chat-memory.test.js` in the backend with `SHOPREPLY_TEST_MONGODB_URI` set to an isolated test database.
+
+### Private Sales Agent browser check
+
+1. Start both apps as above and sign in as a fictional shop owner. In **Catalogue**, add Haircut (Service, ₹400), Styling session (Service, ₹650), and Draft trim (Service, ₹300). Give each a short description. Confirm they all start unpublished, then set **Visibility** to **Private agent only** for Haircut and Styling session.
 2. In **Chat preview**, enable **Use the opt-in agent preview** and ask “What services can I get under ₹500?” The reply should list only **Haircut — ₹400**. It should give no stock or appointment status. For a term-based check, ask it to recommend a haircut service.
-3. Return to **Catalogue** and turn off **Publish** for Haircut. Ask the budget question again and verify that there is no match. Edit the unpublished item, save, and verify the new price appears in preview only after you publish the item again. Changes to an already published item are visible to the private agent as soon as they are saved.
+3. Return to **Catalogue** and set Haircut to **Draft**. Ask the budget question again and verify that there is no match. Edit the unpublished item, save, and verify the new price appears in preview only after you publish the item again. Changes to an already published item are visible to the private agent as soon as they are saved.
 4. Sign in to a second fictional shop, publish a ₹350 Trial lesson there, and ask the same budget question. Verify that this shop lists only Trial lesson and that its owner cannot see the first shop’s items in **Catalogue**. The catalogue has no connection to the appointment schedule.
 
-Run `npm run test:catalogue` from `backend` to exercise the owner endpoints and private preview with two isolated shops and a mocked classifier. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'` in that PowerShell session.
+Run `npm run test:catalogue` from `backend` to exercise the owner endpoints, customer widget and private preview with isolated shops and a mocked classifier. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'` in that PowerShell session.
 
 ### Multilingual replies in the private preview
 
@@ -430,6 +471,14 @@ not by email. Anyone with the link can read and respond to that conversation.
 Keep it private. The page clears the fragment on open, so reopen the email link
 after a reload. The widget must remain enabled.
 
+### Local inbox test for Ask a person
+
+1. Create a sending key at https://resend.com/api-keys. Keep it private. The Resend test sender can only send to your own Resend account address.
+2. Stop the backend. In the backend folder run `npm.cmd run email:setup` on Windows or `npm run email:setup` elsewhere. Paste the key into the hidden terminal prompt. The command fills missing settings in the existing ignored `.env`, including a random secret and the test sender `onboarding@resend.dev`. It preserves configured values. It does not contact Resend or verify the key.
+3. Run `npm.cmd run dev` and keep the frontend running at the configured URL. Check **Embed widget → Allow callback requests** for setup status. Refresh the embedded widget. Email is unavailable until the backend has all four settings.
+4. Start a new **Ask a person** request and opt into email. Enter the address you use for Resend. Open the newest link on the same laptop and click **Confirm email**. Click **Refresh** in the conversation to check status. Future owner replies to this conversation can now be emailed.
+5. If no message arrives, check spam, Resend's email logs and the backend terminal. An HTTP 403 may mean a sender or recipient restriction. For other recipients use a verified sender as described below. Never share keys, raw links or your environment file.
+
 ### Configure Resend
 
 1. Verify a sending domain in Resend, disable email link tracking and use a sending-only API key. Use a dedicated no-reply address on that domain.
@@ -448,7 +497,7 @@ failed or accepted by provider. Acceptance does not confirm inbox delivery.
 **Retry email** reuses the saved message and provider idempotency key. After a
 process interruption refresh after one minute to retry. Retries stop after 23 hours
 to stay within [Resend's idempotency window](https://resend.com/docs/dashboard/emails/idempotency-keys).
-If verification mail fails the visitor can still use the widget. There is no automatic resend.
+If verification mail fails the visitor can still use the widget. Keep the widget open. The original visitor can request up to three more verification emails, one per minute, to the same address. A successful resend replaces the previous link. A failed resend leaves an earlier unexpired link usable.
 
 ### Check with fictional data
 

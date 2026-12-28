@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
+    "email:setup": "node scripts/setupEmail.js",
     "test:knowledge": "node --test test/knowledge-base.test.js",
     "test:knowledge-gaps": "node --test test/knowledge-gaps.test.js",
     "test:pdf": "node --test test/pdf-extraction.test.js",

@@ -397,11 +397,31 @@ async function searchLocally(question, faqs, sources, policy) {
   return localSemanticAnswer(question, candidates)
 }
 
+// Treat a complete list of Q/A pairs as FAQs. Mixed notes keep the usual
+// plain-text behaviour so a malformed line never hides the rest of a source.
+function withQuestionLists(faqs, sources) {
+  const questions = [...faqs]
+  const notes = []
+  for (const source of sources) {
+    const lines = source.content.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    if (!lines.length || lines.length % 2 || !lines.every((line, i) =>
+      (i % 2 ? /^A:\s*\S/i : /^Q:\s*\S/i).test(line))) {
+      notes.push(source)
+      continue
+    }
+    for (let i = 0; i < lines.length; i += 2) {
+      questions.push({ question: lines[i].slice(2).trim(), answer: lines[i + 1].slice(2).trim(), fromReply: true })
+    }
+  }
+  return { questions, notes }
+}
+
 export async function answerFromPublishedShop(question, faqs = [], sources = []) {
-  const faq = answerFromPublishedFaqs(question, faqs)
+  const { questions, notes } = withQuestionLists(faqs, publishedOnly(sources))
+  const faq = answerFromPublishedFaqs(question, questions)
   if (faq !== noKnowledgeAnswer) return faq
   const query = expandChat(question)
-  return searchLocally(query, faqs, publishedOnly(sources), policyMatcher(query))
+  return searchLocally(query, questions, notes, policyMatcher(query))
 }
 
 export async function semanticAnswer(question, shop, chooseCandidate = requestCandidateId, requestId) {
@@ -453,10 +473,10 @@ export async function semanticAnswer(question, shop, chooseCandidate = requestCa
 export async function answerFromShop(question, shop, chooseCandidate = requestCandidateId, requestId) {
   question = expandChat(question)
   const policy = policyMatcher(question)
-  const sources = (shop.knowledgeSources || []).filter(source => !source.fromReply)
+  const notes = (shop.knowledgeSources || []).filter(source => !source.fromReply)
   const replies = (shop.knowledgeSources || []).filter(source => source.fromReply)
     .map(source => ({ question: source.title, answer: source.content, fromReply: true }))
-  const faqs = [...(shop.faqs || []), ...replies]
+  const { questions: faqs, notes: sources } = withQuestionLists([...(shop.faqs || []), ...replies], notes)
   const direct = directAnswer(question, faqs, policy)
   if (direct) {
     reportDiagnostic(requestId, 'skipped', { reason: 'direct_answer' })
