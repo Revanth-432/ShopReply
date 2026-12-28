@@ -1,3 +1,5 @@
+import { useChatMemory } from './useChatMemory.js'
+import { CatalogueResults, ChatMessages } from './ChatMessages.jsx'
 import { useEffect, useRef, useState } from 'react'
 import AssistedAppointmentRequest from './AssistedAppointmentRequest.jsx'
 import AssistedHandoffRequest from './AssistedHandoffRequest.jsx'
@@ -89,10 +91,11 @@ function Icon({ name, size = 18 }) {
 
 const pageHeadings = {
   insights: ['Business Insights', 'Review requests and frequently flagged questions. Callback totals exclude human handoffs.'],
-  dashboard: ['Shop setup', 'Manage your shop details and test your saved answers.'],
-  knowledge: ['Knowledge Base', 'Save plain-text details your assistant can use when FAQs do not cover a question.'],
+  dashboard: ['Shop setup', 'Update your shop name and frequently asked questions.'],
+  preview: ['Chat preview', 'Test your assistant privately with saved answers and your customer catalogue.'],
+  knowledge: ['Knowledge Base', 'Add answers, notes or PDFs and choose what customers can see.'],
   knowledgeGaps: ['Knowledge Gaps', 'Review flagged questions and mark them resolved after adding an answer.'],
-  catalogue: ['Catalogue', 'Manage products, services, and prices for your private agent.'],
+  catalogue: ['Catalogue', 'Manage your products, services and prices. Choose what customers can see.'],
   widget: ['Embed widget', 'Choose what visitors can ask and install the widget on your site.'],
   leads: ['Leads', 'Review callback requests and reply to visitors who asked for help.'],
   conversation: ['Visitor conversation', 'Reply to a visitor’s request for help.'],
@@ -172,11 +175,28 @@ function Sidebar({ children }) {
   )
 }
 
-function KnowledgeBasePage({ csrfToken }) {
+function matchesPublication(source) {
+  return source.content === source.publishedContent && (!source.fromReply || source.title === source.publishedQuestion)
+}
+
+function KnowledgeBasePage({ csrfToken, recordId }) {
   const [sources, setSources] = useState([])
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [pdfFile, setPdfFile] = useState(null)
+  const [scanAll, setScanAll] = useState(false)
+  const [pdfResult, setPdfResult] = useState(null)
+  const [pdfError, setPdfError] = useState('')
+  const reviewRef = useRef(null)
+  const pdfErrorRef = useRef(null)
+
+  useEffect(() => {
+    if (pdfError) pdfErrorRef.current?.scrollIntoView({ block: 'center' })
+    if (pdfResult && reviewRef.current) {
+      reviewRef.current.open = true
+      reviewRef.current.scrollIntoView({ block: 'center' })
+    }
+  }, [pdfResult, pdfError])
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const [deletingId, setDeletingId] = useState('')
@@ -204,6 +224,10 @@ function KnowledgeBasePage({ csrfToken }) {
     loadSources()
     return () => controller.abort()
   }, [])
+
+  useEffect(() => {
+    if (!isLoading && recordId) document.getElementById(`source-${recordId}`)?.focus()
+  }, [isLoading, recordId])
 
   async function saveSource(event) {
     event.preventDefault()
@@ -272,6 +296,7 @@ function KnowledgeBasePage({ csrfToken }) {
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       setSources((current) => current.map((source) => source.id === sourceId ? payload.source : source))
       setEditingSourceId('')
+      if (pdfResult?.id === sourceId) setPdfResult(null)
       setMessage(payload.source.published ? 'Draft updated. Published text is unchanged until you publish edits.' : 'Source updated')
     } catch (editError) {
       setError(`Could not update source: ${editError.message}`)
@@ -288,7 +313,7 @@ function KnowledgeBasePage({ csrfToken }) {
       const response = await fetch(`/api/knowledge-sources/${encodeURIComponent(source.id)}/publication`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ published }),
+        body: JSON.stringify({ published, ...(published && source.fromReply ? { title: source.title, content: source.content } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
@@ -314,6 +339,8 @@ function KnowledgeBasePage({ csrfToken }) {
 
   async function sendPdf(file, sourceId = '') {
     const actionId = sourceId || 'new-pdf-source'
+    setPdfError('')
+    setPdfResult(null)
     setUpdatingId(actionId)
     setMessage('')
     setError('')
@@ -322,7 +349,11 @@ function KnowledgeBasePage({ csrfToken }) {
         ? `/api/knowledge-sources/${encodeURIComponent(sourceId)}/replace-pdf`
         : '/api/knowledge-sources/upload-pdf', {
         method: sourceId ? 'PUT' : 'POST',
-        headers: { 'Content-Type': 'application/pdf', 'X-CSRF-Token': csrfToken, 'X-File-Name': encodeURIComponent(file.name) },
+        headers: {
+          'Content-Type': 'application/pdf', 'X-CSRF-Token': csrfToken,
+          'X-File-Name': encodeURIComponent(file.name),
+          ...(scanAll ? { 'X-PDF-OCR': 'all' } : {}),
+        },
         body: file,
       })
       const payload = await response.json().catch(() => ({}))
@@ -332,11 +363,11 @@ function KnowledgeBasePage({ csrfToken }) {
       setPdfFile(null)
       const input = document.getElementById('source-pdf')
       if (input) input.value = ''
-      setMessage(sourceId
-        ? 'PDF text replaced in the draft. Publish edits to update the widget.'
-        : 'PDF text extracted and saved as a private draft.')
+      if (sourceId && editingSourceId === sourceId) setEditingSourceId('')
+      setScanAll(false)
+      setPdfResult({ id: payload.source.id, ...payload.extraction })
     } catch (uploadError) {
-      setError(`Could not process PDF: ${uploadError.message}`)
+      setPdfError(`Could not process PDF: ${uploadError.message}`)
     } finally {
       setUpdatingId('')
     }
@@ -346,7 +377,7 @@ function KnowledgeBasePage({ csrfToken }) {
     <section className="setup-panel knowledge-panel" id="knowledge-base" aria-labelledby="knowledge-title">
       <div className="section-heading">
         <div className="section-icon"><Icon name="knowledge" size={19} /></div>
-        <div><h2 id="knowledge-title">Plain-text sources</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
+        <div><h2 id="knowledge-title">Text, PDFs and visitor Q&A</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
       </div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       {message && <p className="knowledge-message" role="status">{message}</p>}
@@ -354,33 +385,49 @@ function KnowledgeBasePage({ csrfToken }) {
         <label className="field-label" htmlFor="source-title">Source title</label>
         <input id="source-title" value={title} onChange={(event) => { setTitle(event.target.value); setMessage(''); setError('') }} maxLength={120} placeholder="e.g. Services and prices" required disabled={isSaving} />
         <label className="field-label" htmlFor="source-content">Plain-text information</label>
+        <p className="widget-note">You can paste several Q&amp;As here. Start each question with “Q:” and each answer on the next line with “A:”.</p>
         <textarea id="source-content" value={content} onChange={(event) => { setContent(event.target.value); setMessage(''); setError('') }} maxLength={20000} rows={7} placeholder="Add details customers may ask about…" required disabled={isSaving} />
         <div className="knowledge-form-footer"><span>{content.length.toLocaleString()} / 20,000 characters</span><button className="save-button" type="submit" disabled={isSaving || !title.trim() || !content.trim()}>{isSaving ? 'Saving…' : 'Save source'} <span>→</span></button></div>
       </form>
       <form className="knowledge-form pdf-upload-form" onSubmit={uploadPdf}>
-        <label className="field-label" htmlFor="source-pdf">Upload a selectable-text PDF</label>
-        <input id="source-pdf" type="file" accept=".pdf,application/pdf" onChange={(event) => { setPdfFile(event.target.files?.[0] || null); setError(''); setMessage('') }} disabled={Boolean(updatingId)} />
-        <p className="widget-note">Maximum 10 MB, 50 pages, and 20,000 extracted characters. Scanned-only PDFs are not supported. Uploaded PDF files are discarded after extraction.</p>
-        <div className="knowledge-form-footer"><span>{pdfFile ? `${pdfFile.name} · ${(pdfFile.size / (1024 * 1024)).toFixed(1)} MB` : 'PDF sources stay private drafts'}</span><button className="save-button" type="submit" disabled={!pdfFile || Boolean(updatingId)}>{updatingId === 'new-pdf-source' ? 'Extracting…' : 'Upload PDF'} <span>→</span></button></div>
+        <label className="field-label" htmlFor="source-pdf">Upload a PDF</label>
+        <input id="source-pdf" type="file" accept=".pdf,application/pdf" onChange={(event) => { setPdfFile(event.target.files?.[0] || null); setPdfError(''); setError(''); setMessage('') }} disabled={Boolean(updatingId || isLoading || deletingId)} />
+        <p className="widget-note">Up to 10 MB, 50 pages and 20,000 characters. We use English OCR on pages without selectable text and discard the PDF after reading it.</p>
+        <label className="widget-toggle">
+          <input type="checkbox" checked={scanAll} onChange={event => setScanAll(event.target.checked)} disabled={Boolean(updatingId)} />
+          <span><strong>Use OCR on every page</strong><small>Try this when an upload or replacement misses text inside images. Scanning can take up to 90 seconds.</small></span>
+        </label>
+        {pdfError && <div ref={pdfErrorRef} className="api-alert" role="alert">{pdfError}</div>}
+        <div className="knowledge-form-footer"><span>{pdfFile ? `${pdfFile.name} · ${(pdfFile.size / (1024 * 1024)).toFixed(1)} MB` : 'PDF sources stay private drafts'}</span><button className="save-button" type="submit" disabled={!pdfFile || Boolean(updatingId || isLoading || deletingId)}>{updatingId === 'new-pdf-source' ? 'Extracting…' : 'Upload PDF'} <span>→</span></button></div>
       </form>
       <div className="knowledge-list" aria-live="polite">
         <div className="knowledge-list-heading"><h3>Your sources</h3><span>{sources.length}</span></div>
         {isLoading && <p className="knowledge-empty">Loading sources…</p>}
-        {!isLoading && sources.length === 0 && <p className="knowledge-empty">No sources yet. Add plain-text information above.</p>}
+        {!isLoading && sources.length === 0 && <p className="knowledge-empty">No sources yet. Paste text or upload a PDF above.</p>}
         {!isLoading && sources.map((source) => (
-          <article className="knowledge-source" key={source.id}>
-            <div className="knowledge-source-heading"><div><h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (source.content === source.publishedContent ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
-            <details className="knowledge-preview"><summary>Preview source</summary><p>{source.content}</p></details>
-            {source.published && source.publishedContent !== source.content && <details className="knowledge-preview"><summary>Currently published text</summary><p>{source.publishedContent}</p></details>}
+          <article className="knowledge-source" id={`source-${source.id}`} tabIndex={-1} key={source.id}>
+            <div className="knowledge-source-heading"><div>{source.fromReply && <span className="widget-note">Visitor Q&amp;A</span>}<h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (matchesPublication(source) ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
+            {pdfResult?.id === source.id && (
+              <div className="knowledge-message" role="status">
+                <strong>{source.content.length.toLocaleString()} characters</strong>
+                {pdfResult.pages && ` from ${pdfResult.pages} ${pdfResult.pages === 1 ? 'page' : 'pages'}`}
+                {pdfResult.ocrPages?.length > 0 && ` · OCR on ${pdfResult.ocrPages.length} ${pdfResult.ocrPages.length === 1 ? 'page' : 'pages'}`}
+                {pdfResult.emptyPages?.length > 0 && <p>No readable text on pages {pdfResult.emptyPages.join(', ')}.</p>}
+                {(!source.published || source.content !== source.publishedContent) && <p>Review the draft and check prices before choosing <strong>{source.published ? 'Publish edits' : 'Publish for widget'}</strong>. {source.published && 'Your previous version is still live.'}</p>}
+              </div>
+            )}
+            <details open={source.fromReply || undefined} ref={pdfResult?.id === source.id ? reviewRef : null} className="knowledge-preview"><summary>{source.fromReply ? 'Owner answer' : 'Preview source'}</summary><p>{source.content}</p></details>
+            {source.fromReply && (!source.published || !matchesPublication(source)) && <p className="widget-note">Remove personal details and check that this answer applies to everyone before publishing.</p>}
+            {source.published && !matchesPublication(source) && <details className="knowledge-preview"><summary>Currently published text</summary>{source.fromReply && <strong>{source.publishedQuestion}</strong>}<p>{source.publishedContent}</p></details>}
             <div className="knowledge-source-actions">
-              <button className="source-delete" type="button" onClick={() => source.published && source.content === source.publishedContent ? setSourcePublished(source, false) : setSourcePublished(source, true)} disabled={Boolean(deletingId || updatingId)}>{updatingId === source.id ? 'Saving…' : source.published ? (source.content === source.publishedContent ? 'Unpublish' : 'Publish edits') : 'Publish for widget'}</button>
+              <button className="source-delete" type="button" onClick={() => source.published && matchesPublication(source) ? setSourcePublished(source, false) : setSourcePublished(source, true)} disabled={Boolean(deletingId || updatingId || editingSourceId === source.id)}>{updatingId === source.id ? 'Saving…' : source.published ? (matchesPublication(source) ? 'Unpublish' : 'Publish edits') : 'Publish for widget'}</button>
               <button className="source-delete" type="button" onClick={() => editingSourceId === source.id ? setEditingSourceId('') : startEditing(source)} disabled={Boolean(deletingId || updatingId)}>{editingSourceId === source.id ? 'Cancel edit' : 'Edit source'}</button>
-              <label className={`source-delete replace-pdf-label${updatingId ? ' disabled' : ''}`}>{updatingId === source.id ? 'Replacing…' : 'Replace PDF'}<input className="source-file-input" type="file" accept=".pdf,application/pdf" disabled={Boolean(deletingId || updatingId)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) replacePdf(source, file) }} /></label>
+              {!source.fromReply && <label className={`source-delete replace-pdf-label${updatingId ? ' disabled' : ''}`}>{updatingId === source.id ? 'Replacing…' : 'Replace PDF'}<input className="source-file-input" type="file" accept=".pdf,application/pdf" disabled={Boolean(deletingId || updatingId)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) replacePdf(source, file) }} /></label>}
             </div>
             {editingSourceId === source.id && <form className="knowledge-form knowledge-edit-form" onSubmit={(event) => saveSourceEdit(event, source.id)}>
-              <label className="field-label" htmlFor={`edit-source-title-${source.id}`}>Source title</label>
-              <input id={`edit-source-title-${source.id}`} value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={120} required disabled={Boolean(updatingId)} />
-              <label className="field-label" htmlFor={`edit-source-content-${source.id}`}>Plain-text information</label>
+              <label className="field-label" htmlFor={`edit-source-title-${source.id}`}>{source.fromReply ? 'Visitor question' : 'Source title'}</label>
+              <input id={`edit-source-title-${source.id}`} value={editTitle} onChange={(event) => setEditTitle(event.target.value)} maxLength={source.fromReply ? 2000 : 120} required disabled={Boolean(updatingId)} />
+              <label className="field-label" htmlFor={`edit-source-content-${source.id}`}>{source.fromReply ? 'Owner answer' : 'Plain-text information'}</label>
               <textarea id={`edit-source-content-${source.id}`} value={editContent} onChange={(event) => setEditContent(event.target.value)} maxLength={20000} rows={5} required disabled={Boolean(updatingId)} />
               <div className="knowledge-form-footer"><span>{editContent.length.toLocaleString()} / 20,000 characters</span><button className="save-button" type="submit" disabled={Boolean(updatingId) || !editTitle.trim() || !editContent.trim()}>{updatingId === source.id ? 'Saving…' : 'Save edits'} <span>→</span></button></div>
             </form>}
@@ -395,6 +442,7 @@ function EmbedWidgetPage({ csrfToken }) {
   const [widgetId, setWidgetId] = useState('')
   const [savedFaqs, setSavedFaqs] = useState([])
   const [enabled, setEnabled] = useState(false)
+  const [replyEmailSetup, setReplyEmailSetup] = useState(null)
   const [callbackRequestsEnabled, setCallbackRequestsEnabled] = useState(false)
   const [appointmentRequestsEnabled, setAppointmentRequestsEnabled] = useState(false)
   const [shopTimezone, setShopTimezone] = useState('')
@@ -426,6 +474,7 @@ function EmbedWidgetPage({ csrfToken }) {
         setSavedFaqs(normalizeFaqs(shopPayload.shop.faqs))
         setWidgetId(widgetPayload.widget.publicWidgetId)
         setEnabled(widgetPayload.widget.enabled)
+        setReplyEmailSetup(widgetPayload.widget.replyEmailSetup)
         setCallbackRequestsEnabled(widgetPayload.widget.callbackRequestsEnabled)
         setAppointmentRequestsEnabled(widgetPayload.widget.appointmentRequestsEnabled)
         setShopTimezone(widgetPayload.widget.timezone || '')
@@ -513,6 +562,15 @@ function EmbedWidgetPage({ csrfToken }) {
         <form className="widget-settings-form" onSubmit={saveSettings}>
           <label className="widget-toggle"><input type="checkbox" checked={enabled} onChange={(event) => { setEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving} /><span><strong>Enable public widget</strong><small>Visitors can see published FAQs and approved Knowledge Base answers.</small></span></label>
           <label className="widget-toggle"><input type="checkbox" checked={callbackRequestsEnabled} onChange={(event) => { setCallbackRequestsEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving || !enabled} /><span><strong>Allow callback requests</strong><small>Visitors can submit their contact details for this request only.</small></span></label>
+          {callbackRequestsEnabled && replyEmailSetup && <aside className="reply-email-note">
+            <strong>Ask a person · Email replies</strong>
+            {!replyEmailSetup.ready
+              ? <p>Setup incomplete. Run <code>npm.cmd run email:setup</code> in the backend folder, then restart the backend. Check {replyEmailSetup.missing.join(', ')}.</p>
+              : <>
+                <p>{replyEmailSetup.testSender ? 'Test sender. Only the email address on your Resend account can receive messages.' : 'Email settings are present. Visitors must confirm their address before receiving future replies.'}</p>
+                {replyEmailSetup.local && <p>Open email links on the computer running ShopReply.</p>}
+              </>}
+          </aside>}
           <div className="timezone-field">
             <label className="field-label" htmlFor="shop-timezone">Shop timezone (IANA)</label>
             <input id="shop-timezone" className="widget-timezone-input" value={shopTimezone} onChange={(event) => { setShopTimezone(event.target.value); setMessage(''); setError('') }} placeholder="e.g. Asia/Kolkata" maxLength={100} disabled={isSaving} />
@@ -622,13 +680,18 @@ function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
   </section>
 }
 
-function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
+function OwnerConversationPage({ conversationId, csrfToken, refreshCsrf, onBack, onReview }) {
   const [messages, setMessages] = useState([])
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const idempotencyKey = useRef('')
+  const [draftId, setDraftId] = useState('')
+  const [selection, setSelection] = useState(null)
+  const visitors = messages.filter(message => message.sender === 'visitor')
+  const latest = messages.at(-1)
+  const questionId = selection ?? (latest?.sender === 'visitor' ? latest.id : '')
 
   async function refresh() {
     try {
@@ -673,12 +736,26 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
     setSending(true)
     setError('')
     try {
-      const response = await fetch(`/api/conversations/${conversationId}/messages`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, 'Idempotency-Key': idempotencyKey.current }, body: JSON.stringify({ text }),
-      })
-      const payload = await response.json().catch(() => ({}))
+      setDraftId('')
+      const body = JSON.stringify({ text, questionId: questionId || undefined })
+      const sendOnce = async token => {
+        const response = await fetch(`/api/conversations/${conversationId}/messages`, {
+          method: 'POST', body,
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': token, 'Idempotency-Key': idempotencyKey.current },
+        })
+        return { response, payload: await response.json().catch(() => ({})) }
+      }
+      let { response, payload } = await sendOnce(csrfToken)
+      if (response.status === 403 && payload.code === 'CSRF_INVALID') {
+        const retry = await sendOnce(await refreshCsrf())
+        response = retry.response
+        payload = retry.payload
+      }
+      if (response.status === 401) throw new Error('Sign in again in another tab, then retry. Your reply is still here.')
       if (!response.ok) throw new Error(payload.error || 'Could not send the reply.')
       setMessages(payload.conversation?.messages || [])
+      setDraftId(payload.draftId || '')
+      setSelection(null)
       setText('')
       idempotencyKey.current = ''
     } catch (sendError) { setError(sendError.message) }
@@ -687,7 +764,7 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
 
   return <div className="conversation-layout">
     <section className="setup-panel owner-conversation-panel" aria-label="Visitor conversation">
-      <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setLoading(true); setError(''); refresh() }} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
+      <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setLoading(true); setError(''); refresh() }} disabled={loading || sending}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       <div className="owner-conversation-messages" aria-live="polite">{loading && !messages.length ? <p className="knowledge-empty">Loading conversation…</p> : messages.map((message) => <article className={`owner-conversation-message ${message.sender}`} key={message.id}><div><strong>{message.sender === 'owner' ? 'You' : 'Visitor'}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time></div><p>{message.text}</p>
         {message.sender === 'owner' && <small>
@@ -695,7 +772,31 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack }) {
           {message.canRetryEmail && <button type="button" className="lead-conversation-link" disabled={sending} onClick={() => retryEmail(message.id)}>Retry email</button>}
         </small>}
       </article>)}</div>
-      <form className="owner-conversation-form" onSubmit={send}><label htmlFor="owner-reply">Reply</label><textarea id="owner-reply" maxLength={2000} rows={3} value={text} onChange={(event) => setText(event.target.value)} placeholder="Write a plain-text reply…" disabled={sending} /><button className="save-button" type="submit" disabled={!text.trim() || sending}>{sending ? 'Sending…' : 'Send reply'}</button></form>
+      {draftId && <div className="knowledge-message" role="status">
+        Reply sent. Saved as a private Q&amp;A.{' '}
+        <button type="button" className="lead-conversation-link" onClick={() => onReview(draftId)}>Review in Knowledge Base →</button>
+      </div>}
+      <form className="owner-conversation-form" onSubmit={send}>
+        <label htmlFor="owner-reply">Reply</label>
+        <textarea id="owner-reply" maxLength={2000} rows={3} value={text}
+          onChange={event => { idempotencyKey.current = ''; setText(event.target.value) }}
+          placeholder="Write a plain-text reply…" disabled={sending} />
+        {visitors.length > 0 && <label className="widget-toggle">
+          <input type="checkbox" checked={Boolean(questionId)} disabled={sending || loading}
+            onChange={event => { idempotencyKey.current = ''; setSelection(event.target.checked ? visitors.at(-1).id : '') }} />
+          <span><strong>Save Q&amp;A to Knowledge Base</strong>
+            <small>Private until you publish. Uncheck for personal replies.</small>
+          </span>
+        </label>}
+        {questionId && visitors.length > 1 && <>
+          <label htmlFor="reply-question">Question to save</label>
+          <select id="reply-question" value={questionId} disabled={sending || loading}
+            onChange={event => { idempotencyKey.current = ''; setSelection(event.target.value) }}>
+            {visitors.map(item => <option key={item.id} value={item.id}>{item.text}</option>)}
+          </select>
+        </>}
+        <button className="save-button" type="submit" disabled={!text.trim() || sending || loading}>{sending ? 'Sending…' : 'Send reply'}</button>
+      </form>
     </section>
     <ConversationSummary key={conversationId} conversationId={conversationId} csrfToken={csrfToken} disabled={loading || !messages.length} />
   </div>
@@ -805,6 +906,7 @@ function App() {
   const gapReviewOpen = knowledgeGap?.status === 'reviewing'
   const currentAppointmentOffer = useRef(null)
   const previewRequest = useRef(null)
+  const { chatId, resetChat } = useChatMemory()
   const [messages, setMessages] = useState([
     { role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' },
   ])
@@ -868,6 +970,7 @@ function App() {
     const payload = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(payload.error || 'Could not refresh your security token.')
     setCsrfToken(payload.csrfToken)
+    return payload.csrfToken
   }
 
   async function authenticate(event, mode, email, password, switchMode) {
@@ -896,6 +999,7 @@ function App() {
       setSavedName('')
       setSavedFaqs([])
       setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
+      resetChat()
       setUseAgentPreview(false)
       setIsLoading(true)
     } catch (error) {
@@ -924,6 +1028,7 @@ function App() {
     setSavedName('')
     setSavedFaqs([])
     setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
+    resetChat()
     setUseAgentPreview(false)
     currentAppointmentOffer.current = null
     setAppointmentOffer(null)
@@ -977,6 +1082,15 @@ function App() {
     }
   }
 
+  function startPreviewChat() {
+    resetChat()
+    setMessages(current => current.slice(0, 1))
+    setQuestion('')
+    setHandoff(null)
+    setKnowledgeGap(null)
+    setAppointmentSent(false)
+  }
+
   async function sendQuestion(event, presetQuestion) {
     event?.preventDefault()
     const submitted = (presetQuestion ?? question).trim()
@@ -996,13 +1110,13 @@ function App() {
         method: 'POST',
         signal: controller.signal,
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ question: submitted, ...(useAgentPreview ? { agentMode: true } : {}) }),
+        body: JSON.stringify({ question: submitted, chatId: chatId(), ...(useAgentPreview ? { agentMode: true } : {}) }),
       })
       const payload = await response.json().catch(() => ({}))
       if (controller.signal.aborted) return
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       const language = Object.hasOwn(privatePreviewReceipts, payload.replyLanguage) ? payload.replyLanguage : 'en'
-      setMessages((current) => [...current, { role: 'assistant', language, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
+      setMessages((current) => [...current, { role: 'assistant', language, catalogue: payload.catalogue, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
       if (useAgentPreview && payload.handoffOffered === true) {
         setHandoff({ question: submitted, language, idempotencyKey: crypto.randomUUID(), status: 'offered' })
       }
@@ -1053,7 +1167,7 @@ function App() {
         <nav className="side-nav" aria-label="Main navigation">
           <span className="nav-label">Manage shop</span>
           <a href="#setup" onClick={() => setActivePage('dashboard')} className={`nav-item ${activePage === 'dashboard' ? 'active' : ''}`}><span className="nav-icon"><Icon name="shop" /></span>Shop setup</a>
-          <a href="#preview" onClick={() => setActivePage('dashboard')} className="nav-item"><span className="nav-icon"><Icon name="chat" /></span>Chat preview</a>
+          <a href="#preview" onClick={() => setActivePage('preview')} className={activePage === 'preview' ? 'nav-item active' : 'nav-item'}><span className="nav-icon"><Icon name="chat" /></span>Chat preview</a>
           <a href="#knowledge-base" onClick={() => setActivePage('knowledge')} className={`nav-item ${activePage === 'knowledge' ? 'active' : ''}`}><span className="nav-icon"><Icon name="knowledge" /></span>Knowledge Base</a>
           <a href="#knowledge-gaps" onClick={() => setActivePage('knowledgeGaps')} className={`nav-item ${activePage === 'knowledgeGaps' ? 'active' : ''}`}><span className="nav-icon"><Icon name="gaps" /></span>Knowledge Gaps</a>
           <a href="#catalogue" onClick={() => setActivePage('catalogue')} className={`nav-item ${activePage === 'catalogue' ? 'active' : ''}`}><span className="nav-icon"><Icon name="catalogue" /></span>Catalogue</a>
@@ -1066,7 +1180,7 @@ function App() {
 
         <nav className="mobile-page-nav" aria-label="Dashboard pages">
           <button type="button" className={activePage === 'dashboard' ? 'active' : ''} onClick={() => setActivePage('dashboard')}><Icon name="shop" />Shop setup</button>
-          <a href="#preview" onClick={() => setActivePage('dashboard')}><Icon name="chat" />Chat preview</a>
+          <button type="button" className={activePage === 'preview' ? 'active' : ''} onClick={() => setActivePage('preview')}><Icon name="chat" />Chat preview</button>
           <button type="button" className={activePage === 'knowledge' ? 'active' : ''} onClick={() => setActivePage('knowledge')}><Icon name="knowledge" />Knowledge Base</button>
           <button type="button" className={activePage === 'knowledgeGaps' ? 'active' : ''} onClick={() => setActivePage('knowledgeGaps')}><Icon name="gaps" />Knowledge Gaps</button>
           <button type="button" className={activePage === 'catalogue' ? 'active' : ''} onClick={() => setActivePage('catalogue')}><Icon name="catalogue" />Catalogue</button>
@@ -1116,10 +1230,11 @@ function App() {
 
           {activePage === 'dashboard' && (loadError || saveError) && <div className="api-alert" role="alert">{[loadError, saveError].filter(Boolean).join(' ')}</div>}
 
-          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : <div className="workspace-grid">
+          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage refreshCsrf={refreshCsrf} onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : activePage === 'dashboard' ? (
             <section className="setup-panel" id="setup" aria-labelledby="setup-title">
-              <div className="section-heading">
-                <h2 id="setup-title">Shop details</h2>
+              <div className="section-heading shop-identity">
+                <span className="brand-mark" aria-hidden="true"><Icon name="shop" size={25} /></span>
+                <div><h2 id="setup-title">{draftName.trim() || 'Your shop'}</h2><p>Shop details</p></div>
               </div>
 
               <form id="shop-details" onSubmit={saveSettings}>
@@ -1147,14 +1262,13 @@ function App() {
                 </div>
               </form>
             </section>
-
+          ) : (
             <section className="preview-panel" id="preview" aria-labelledby="preview-title">
               <div className="preview-heading">
-                <h2 id="preview-title">Chat preview</h2>
+                <h2 id="preview-title">Test conversation</h2>
                 <label className="agent-preview-toggle"><input type="checkbox" checked={useAgentPreview} disabled={isTyping || reviewInProgress} onChange={(event) => {
                   setUseAgentPreview(event.target.checked)
-                  setHandoff(null)
-                  setKnowledgeGap(null)
+                  startPreviewChat()
                 }} aria-label="Use the opt-in agent preview" /> Agent preview</label>
               </div>
               {appointmentOffer && <AssistedAppointmentRequest offer={appointmentOffer} csrfToken={csrfToken}
@@ -1179,25 +1293,26 @@ function App() {
                 <div className="chat-header">
                   <div className="bot-avatar"><Icon name="chat" size={17} /></div>
                   <div className="bot-name"><strong>{savedName || 'Your shop'}</strong><span><i /> We’re here to help</span></div>
+                  {messages.length > 1 && <button className="new-chat" type="button" disabled={isTyping || reviewInProgress} onClick={startPreviewChat}>New chat</button>}
                 </div>
-                <div className="chat-messages" aria-live="polite">
+                <ChatMessages className="chat-messages" messages={messages} pending={isTyping}>
                   {messages.map((message, index) => (
                     <div className={`message-row ${message.role}`} key={`${index}-${message.role}`}>
                       {message.role === 'assistant' && <span className="message-avatar"><Icon name="chat" size={12} /></span>}
-                      <div className="message-bubble" lang={message.language}>{message.text}</div>
+                      {message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <div className="message-bubble" lang={message.language}>{message.text}</div>}
                     </div>
                   ))}
                   {isTyping && <div className="message-row assistant"><span className="message-avatar"><Icon name="chat" size={12} /></span><div className="message-bubble typing"><i /><i /><i /></div></div>}
-                </div>
-                <div className="suggested-questions"><span>Try asking</span><div className="suggestion-list">{savedFaqs.filter((faq) => faq.question).slice(0, 2).map((faq, index) => <button type="button" key={`${index}-${faq.question}`} disabled={reviewInProgress} onClick={(event) => sendQuestion(event, faq.question)}>{faq.question}</button>)}</div></div>
+                </ChatMessages>
+                <div className="suggested-questions"><span>Try asking</span><div className="suggestion-list"><button type="button" disabled={reviewInProgress || isTyping} onClick={event => sendQuestion(event, 'Show me the catalogue')}>Show catalogue</button>{savedFaqs.filter((faq) => faq.question).slice(0, 2).map((faq, index) => <button type="button" key={`${index}-${faq.question}`} disabled={reviewInProgress} onClick={(event) => sendQuestion(event, faq.question)}>{faq.question}</button>)}</div></div>
                 <form className="chat-input" onSubmit={sendQuestion}>
                   <input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask us anything..." aria-label="Type a customer question" disabled={isLoading || Boolean(loadError) || reviewInProgress} />
                   <button type="submit" disabled={!question.trim() || isTyping || isLoading || Boolean(loadError) || reviewInProgress} aria-label="Send message"><Icon name="send" size={17} /></button>
                 </form>
               </div>
-              <p className="preview-note">This private preview uses your saved answers.</p>
+              <p className="preview-note">Standard preview uses saved FAQs, Knowledge Base drafts and items visible to customers.</p>
             </section>
-          </div>}
+          )}
 
           <footer className="page-footer"><span>© 2025 ShopReply</span><div><a href="#setup">Help center</a><a href="#setup">Privacy</a><a href="#setup">Terms</a></div></footer>
         </div>

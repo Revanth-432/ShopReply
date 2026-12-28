@@ -48,6 +48,7 @@ test('real selectable-text PDF uploads through the authenticated HTTP route as a
     .send(pdf)
     .expect(201)
 
+  assert.deepEqual(uploaded.body.extraction, { pages: 1, ocrPages: [], emptyPages: [] })
   const source = uploaded.body.source
   assert.match(source.content, /Fringe trim/u)
   assert.match(source.content, /₹149/u)
@@ -55,13 +56,13 @@ test('real selectable-text PDF uploads through the authenticated HTTP route as a
   assert.equal(source.publishedContent, '')
   await ownerA.delete(`/api/knowledge-sources/${source.id}`).set('X-CSRF-Token', token).expect(200)
 
-  const scannedOnly = await ownerA.post('/api/knowledge-sources/upload-pdf')
+  const blankPdf = await ownerA.post('/api/knowledge-sources/upload-pdf')
     .set('X-CSRF-Token', token)
     .set('Content-Type', 'application/pdf')
     .set('X-File-Name', 'scanned-menu.pdf')
     .send(makePdf(''))
     .expect(400)
-  assert.equal(scannedOnly.body.error, 'No selectable text was found. Scanned-only PDFs are not supported; OCR is not available.')
+  assert.equal(blankPdf.body.error, 'No readable text found. Try a clearer scan or paste the text manually.')
 })
 
 before(async () => {
@@ -259,4 +260,38 @@ test('public widgets answer only owner-published source snapshots after FAQs and
   const shopBStillPublished = await request(app).post(chatB).send({ question: 'How much does a haircut cost?' }).expect(200)
   assert.equal(afterDelete.body.answer, 'I don’t have that information yet.')
   assert.equal(shopBStillPublished.body.answer, 'A haircut costs ₹499.')
+})
+
+test('widget retrieves an uploaded PDF by meaning only while it is published', async () => {
+  const owner = await createAccount(`semantic-${Date.now()}@test.invalid`)
+  const token = await csrf(owner)
+  await owner.put('/api/shop').set('X-CSRF-Token', token).send({
+    shopName: 'Test Salon', faqs: [{ question: 'What are your hours?', answer: 'Open from 9 to 5.' }],
+  }).expect(200)
+  const widget = (await owner.get('/api/widget').expect(200)).body.widget
+  await owner.put('/api/widget').set('X-CSRF-Token', token).send({ enabled: true, faqIndexes: [0] }).expect(200)
+  const ids = []
+  for (const text of ['We accept cash, cards and UPI. Hair Spa ₹799.', 'We deliver to your doorstep within 2 days.']) {
+    const upload = await owner.post('/api/knowledge-sources/upload-pdf')
+      .set('X-CSRF-Token', token).set('Content-Type', 'application/pdf').set('X-File-Name', `policy-${ids.length}.pdf`)
+      .send(makePdf(text)).expect(201)
+    assert.equal(upload.body.source.content, text)
+    ids.push(upload.body.source.id)
+  }
+  async function publish(published) {
+    for (const id of ids) {
+      await owner.patch(`/api/knowledge-sources/${id}/publication`)
+        .set('X-CSRF-Token', token).send({ published }).expect(200)
+    }
+  }
+  const ask = async question => (await request(app).post(`/api/public/widgets/${widget.publicWidgetId}/chat`)
+    .send({ question }).expect(200)).body.answer
+  const q = 'Will you ship it to my house?'
+  assert.equal(await ask(q), 'I don’t have that information yet.')
+  await publish(true)
+  assert.equal(await ask(q), 'We deliver to your doorstep within 2 days.')
+  assert.equal(await ask('what r ur payment options?'), 'We accept cash, cards and UPI.')
+  assert.equal(await ask('do u offer hair spa?'), 'Hair Spa ₹799.')
+  await publish(false)
+  assert.equal(await ask(q), 'I don’t have that information yet.')
 })

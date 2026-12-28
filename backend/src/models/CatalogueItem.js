@@ -7,6 +7,7 @@ const catalogueItemSchema = new mongoose.Schema({
   description: { type: String, required: true, trim: true, maxlength: 300 },
   pricePaise: { type: Number, required: true, min: 0, max: 1_000_000_000, validate: Number.isInteger },
   published: { type: Boolean, default: false },
+  customerVisible: { type: Boolean, default: false },
 })
 
 catalogueItemSchema.index({ shopId: 1, published: 1, pricePaise: 1 })

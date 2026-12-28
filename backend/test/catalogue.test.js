@@ -127,3 +127,49 @@ test('explicit caps preserve strict and inclusive limits, including decimal and 
   assert.deepEqual(resolveCatalogueBudget('₹500 లోపు ఏ సేవలు ఉన్నాయి?', null), { amount: 500, comparison: 'under' })
   assert.deepEqual(resolveCatalogueBudget('₹500 budget for a service', null), { amount: 500, comparison: 'up_to' })
 })
+
+test('public catalogue and standard preview respect the shop, visibility, type, price and live edits', async () => {
+  const salon = await owner('catalogue-salon')
+  const other = await owner('catalogue-other')
+  const csrf = (await salon.client.get('/api/auth/csrf')).body.csrfToken
+  const headers = { 'X-CSRF-Token': csrf }
+  const widget = (await salon.client.get('/api/widget').expect(200)).body.widget.publicWidgetId
+  await salon.client.put('/api/shop').set(headers).send({
+    shopName: 'Studio', faqs: [{ question: 'Can I return products?', answer: 'Returns within 7 days.' }],
+  }).expect(200)
+  const ask = async question => (await request(app).post('/api/public/widgets/' + widget + '/chat').send({ question }).expect(200)).body
+  const show = (id, customerVisible) => salon.client.patch('/api/catalogue/' + id + '/publication')
+    .set(headers).send({ published: true, customerVisible })
+  await salon.client.put('/api/widget').set(headers).send({ enabled: true, faqIndexes: [0] }).expect(200)
+
+  await salon.add(service('Draft trim', '10'))
+  await other.add({ ...service('Other shop', '20'), customerVisible: true })
+  const privateItem = await salon.add(service('Private haircut', '45'))
+  await salon.publish(privateItem.id, true).expect(200)
+  const spa = await salon.add({ ...service('Hair Spa', '500'), customerVisible: true })
+  const brush = await salon.add(product('Bamboo Brush', '200.50'))
+  await show(brush.id, true).expect(200)
+  const catalogue = await ask('show me the catalogue')
+  assert.deepEqual(catalogue.catalogue.items, [
+    { name: 'Bamboo Brush', type: 'product', description: 'Fictional catalogue product', price: '₹200.50' },
+    { name: 'Hair Spa', type: 'service', description: 'Fictional catalogue service', price: '₹500' },
+  ])
+  assert.deepEqual((await ask('Can I see your full menu with prices?')).catalogue, catalogue.catalogue)
+  const preview = await salon.client.post('/api/chat/preview').set(headers).send({ question: 'price list' }).expect(200)
+  assert.deepEqual(preview.body.catalogue, catalogue.catalogue)
+  for (const question of ['what services do u offer?', 'what kinds of services are offered?', 'do u offer hair spa?', 'price of hairspa', 'services up to ₹500']) {
+    assert.deepEqual((await ask(question)).catalogue.items.map(item => item.name), ['Hair Spa'])
+  }
+  for (const question of ['products', 'how much is the brush?', 'items under 500']) {
+    assert.deepEqual((await ask(question)).catalogue.items.map(item => item.name), ['Bamboo Brush'])
+  }
+  assert.match((await ask('services under 500')).answer, /budget/)
+  assert.equal((await ask('Can I return products?')).answer, 'Returns within 7 days.')
+  assert.equal((await ask('do you offer hair colour?')).catalogue, undefined)
+  await salon.edit(spa.id, service('Hair Spa', '375')).expect(200)
+  assert.match((await ask('hair spa')).answer, /₹375/)
+  await show(spa.id, false).expect(200)
+  assert.doesNotMatch((await ask('catalog')).answer, /Hair Spa/)
+  await salon.publish(brush.id, false).expect(200)
+  assert.equal((await ask('services and products')).catalogue, undefined)
+})

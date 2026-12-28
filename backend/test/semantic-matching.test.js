@@ -34,6 +34,23 @@ test('parking paraphrases match locally without treating a vehicle or a park alo
   assert.equal(await answerFromShop('Where can I park my vehicle?', shop, async () => null), 'Parking: ' + passage)
 })
 
+test('equivalent parking directions from a typed source and a PDF agree without hiding conflicts', () => {
+  const typed = 'We provide free parking behind the store.'
+  const pdf = 'Free parking is behind the building.'
+  const published = publishedContent => ({ published: true, publishedContent })
+  const ask = (...answers) => findPublishedKnowledgeAnswer('where is parking', answers.map(published))
+  assert.equal(ask(typed, pdf), typed)
+  assert.equal(ask(pdf, typed), pdf)
+  assert.equal(ask(pdf, 'Complimentary parking is available behind our shop.'), pdf)
+  assert.equal(ask(pdf, 'Free parking is in front of the store.'), null)
+  assert.equal(ask(pdf, 'Paid parking is behind the store.'), null)
+  assert.equal(ask(pdf, 'Free parking is behind the store on Sundays only.'), null)
+  assert.equal(ask(typed, pdf, 'No parking is available.'), null)
+  assert.equal(findPublishedKnowledgeAnswer('Where can I park?', [
+    published(pdf), published(typed), { published: false, publishedContent: 'Parking is on Main Street.' },
+  ]), pdf)
+})
+
 test('public source matching requires approved, direct and unambiguous evidence', () => {
   const approved = [{ published: true, publishedContent: 'A haircut costs ₹299.' }]
   assert.equal(findPublishedKnowledgeAnswer('How much does a haircut cost?', approved), 'A haircut costs ₹299.')

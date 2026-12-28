@@ -9,11 +9,29 @@ function continuation(widget, id) {
   return createHmac('sha256', process.env.SHOPREPLY_EMAIL_SECRET).update(`continue:${widget}:${id}`).digest('hex')
 }
 
+function frontendUrl(value) {
+  const url = new URL(value)
+  const local = ['localhost', '127.0.0.1'].includes(url.hostname)
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw Error()
+  if (url.username || url.password) throw Error()
+  return { base: url.origin, local }
+}
+
+export function emailConfiguration(env = process.env, transport) {
+  const missing = []
+  let local = false
+  try { local = frontendUrl(env.SHOPREPLY_PUBLIC_URL).local }
+  catch { missing.push('SHOPREPLY_PUBLIC_URL') }
+  if (!(env.SHOPREPLY_EMAIL_SECRET?.trim().length >= 32)) missing.push('SHOPREPLY_EMAIL_SECRET')
+  const sender = env.SHOPREPLY_EMAIL_FROM?.trim()
+  if (!transport && !sender) missing.push('SHOPREPLY_EMAIL_FROM')
+  if (!transport && !env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY')
+  return { ready: !missing.length, missing, local, testSender: /@resend\.dev>?$/i.test(sender || '') }
+}
+
 export function origin() {
-  const url = new URL(process.env.SHOPREPLY_PUBLIC_URL)
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1'].includes(url.hostname))) throw Error()
-  if (!(process.env.SHOPREPLY_EMAIL_SECRET?.length >= 32)) throw Error()
-  return url.origin
+  if (!(process.env.SHOPREPLY_EMAIL_SECRET?.trim().length >= 32)) throw Error()
+  return frontendUrl(process.env.SHOPREPLY_PUBLIC_URL).base
 }
 
 export async function resend({ to, subject, text, key }) {
@@ -24,7 +42,18 @@ export async function resend({ to, subject, text, key }) {
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },
     body: JSON.stringify({ from, to: [to], subject, text }),
   })
-  if (!response.ok || !(await response.json()).id) throw Error()
+  if (!response.ok) {
+    // Keep recipient, message, links, credentials and provider response bodies private.
+    const hint = {
+      401: 'Check RESEND_API_KEY.',
+      403: 'Check sender domain, API key permissions and test recipient restrictions.',
+      422: 'Check sender and recipient settings.',
+      429: 'Sending limit reached. Try again later.',
+    }[response.status] || 'Check the provider dashboard.'
+    console.warn('ShopReply email rejected (HTTP ' + response.status + '). ' + hint)
+    throw Error()
+  }
+  if (!(await response.json()).id) throw Error()
 }
 
 export function verification(to) {
@@ -34,13 +63,16 @@ export function verification(to) {
   }
 }
 
-export async function invite(widget, id, invite, transport = resend) {
+export async function invite(widget, id, invite, transport = resend, key = 'verify-' + id) {
   try {
     const url = `${origin()}/verify-email#${widget}.${id}.${invite.token}`
-    await transport({ to: invite.fields.replyEmail, key: 'verify-' + id, subject: 'Confirm email for ShopReply',
+    await transport({ to: invite.fields.replyEmail, key, subject: 'Confirm email for ShopReply',
       text: `Confirm this address to receive future shop replies within one conversation. This link expires in 15 minutes. If you did not request this, ignore this email.\n\n${url}` })
     return 'pending'
-  } catch { return 'failed' }
+  } catch {
+    console.warn('ShopReply verification email failed. Check mail settings and network access.')
+    return 'failed'
+  }
 }
 
 export async function verify(widget, id, token) {
@@ -92,4 +124,60 @@ export async function deliver(shop, conversation, message, transport = resend) {
   await update({ 'm.emailAttemptAt': now }, { [path + 'emailStatus']: status })
   message.emailStatus = status
   message.emailAttemptAt = now
+}
+
+const resendLimit = 3
+const resendInterval = 60_000
+
+export function verificationView(thread) {
+  if (!thread.emailConsentAt) return undefined
+  if (thread.verifiedAt) return { state: 'verified' }
+  const elapsed = Date.now() - (thread.verificationAttemptAt || thread.emailConsentAt)
+  return {
+    state: thread.verificationExpiresAt > new Date() ? 'pending' : 'expired',
+    retryAfter: Math.max(0, Math.ceil((resendInterval - elapsed) / 1000)),
+    remaining: Math.max(0, resendLimit - (thread.verificationResends || 0)),
+  }
+}
+
+// Only the original widget session may resend, and only to the original consenting address.
+export async function resendVerification(widget, id, token, transport) {
+  const scope = { publicWidgetId: widget, widgetEnabled: true, callbackRequestsEnabled: true }
+  const access = { _id: id, tokenHash: digest(token), emailConsentAt: { $exists: true } }
+  const shop = await Shop.findOne({ ...scope, conversations: { $elemMatch: access } })
+    .select('conversations.$').lean()
+  const thread = shop?.conversations[0]
+  if (!thread?.replyEmail) return null
+  const view = verificationView(thread)
+  if (view.state === 'verified' || !view.remaining || view.retryAfter) return view
+  if (!emailConfiguration(process.env, transport).ready) return { ...view, state: 'unavailable' }
+
+  const now = new Date()
+  const claim = await Shop.updateOne({
+    ...scope, conversations: { $elemMatch: {
+      ...access, verifiedAt: { $exists: false }, verificationHash: thread.verificationHash,
+      verificationAttemptAt: thread.verificationAttemptAt || { $exists: false },
+      verificationResends: thread.verificationResends || { $exists: false },
+    } },
+  }, {
+    $set: { 'conversations.$.verificationAttemptAt': now },
+    $inc: { 'conversations.$.verificationResends': 1 },
+  })
+  if (!claim.modifiedCount) return { ...view, retryAfter: 60 }
+  const fresh = verification(thread.replyEmail)
+  const attempt = (thread.verificationResends || 0) + 1
+  const state = await invite(widget, id, fresh, transport, 'verify-' + id + '-' + attempt)
+  // Leave the earlier link usable if the provider rejected the new email.
+  if (state === 'pending') {
+    const updated = await Shop.updateOne({
+      ...scope, conversations: { $elemMatch: {
+        ...access, verifiedAt: { $exists: false }, verificationAttemptAt: now,
+      } },
+    }, { $set: {
+      'conversations.$.verificationHash': fresh.fields.verificationHash,
+      'conversations.$.verificationExpiresAt': fresh.fields.verificationExpiresAt,
+    } })
+    if (!updated.modifiedCount) return { state: 'refresh' }
+  }
+  return { state, retryAfter: 60, remaining: resendLimit - attempt, attempted: true }
 }

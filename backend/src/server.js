@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { alertSettings, requestAlertCode, sendOwnerAlert, verifyAlertCode } from './services/ownerAlerts.js'
 import { appointmentTokenHash, notificationView, notifyDecision, prepareNotification, receiptToken, verifyAppointmentEmail } from './services/appointmentEmail.js'
-import { digest as hashConversationToken, deliver, deliveryView, invite, verification, verify } from './services/conversationEmail.js'
+import { digest as hashConversationToken, deliver, deliveryView, emailConfiguration, invite, resendVerification, verification, verificationView, verify } from './services/conversationEmail.js'
 import bcrypt from 'bcryptjs'
 import MongoStore from 'connect-mongo'
 import dotenv from 'dotenv'
@@ -18,13 +18,14 @@ import KnowledgeGap from './models/KnowledgeGap.js'
 import Shop from './models/Shop.js'
 import User from './models/User.js'
 import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadEdit } from './services/leadAgent.js'
+import { answerWithMemory } from './services/chatMemory.js'
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
-import { answerFromPublishedFaqs, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
+import { answerFromPublishedFaqs, answerFromPublishedShop, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
 import { createOwnerAgent, runOwnerAgentWithFallback } from './services/ownerAgent.js'
 import { createWidgetPilot, pilotReason } from './services/widgetPilot.js'
-import { extractPdfText, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
+import { extractPdf, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
 
 const backendDotenv = dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), '../.env') })
 
@@ -96,20 +97,21 @@ function requireOwner(req, res, next) {
   next()
 }
 
+function validCsrfCookie(req) {
+  const cookie = String(req.headers.cookie || '').split(';').map(part => part.trim())
+    .find(part => part.startsWith(`${csrfCookieName}=`))
+  const token = cookie?.slice(csrfCookieName.length + 1) || ''
+  if (!/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/.test(token)) return ''
+  const [random, signature] = token.split('.')
+  const expected = createHmac('sha256', sessionSecret).update(random).digest('base64url')
+  return timingSafeEqual(Buffer.from(signature), Buffer.from(expected)) ? token : ''
+}
+
 function requireCsrf(req, res, next) {
-  const sent = req.get('x-csrf-token') || ''
-  const cookie = String(req.headers.cookie || '').split(';').map((part) => part.trim()).find((part) => part.startsWith(`${csrfCookieName}=`))
-  const cookieToken = cookie ? cookie.slice(csrfCookieName.length + 1) : ''
-  const [random, signature, extra] = cookieToken.split('.')
-  const expectedSignature = random ? createHmac('sha256', sessionSecret).update(random).digest('base64url') : ''
-  const sentBuffer = Buffer.from(sent)
-  const cookieBuffer = Buffer.from(cookieToken)
-  const signatureBuffer = Buffer.from(signature || '')
-  const expectedBuffer = Buffer.from(expectedSignature)
-  if (!sent || sentBuffer.length !== cookieBuffer.length || !timingSafeEqual(sentBuffer, cookieBuffer)
-    || !random || !signature || extra !== undefined
-    || signatureBuffer.length !== expectedBuffer.length || !timingSafeEqual(signatureBuffer, expectedBuffer)) {
-    return res.status(403).json({ error: 'Your session security token is missing or expired. Refresh and try again.' })
+  const sent = Buffer.from(req.get('x-csrf-token') || '')
+  const cookie = Buffer.from(validCsrfCookie(req))
+  if (!cookie.length || sent.length !== cookie.length || !timingSafeEqual(sent, cookie)) {
+    return res.status(403).json({ code: 'CSRF_INVALID', error: 'Your session security token is missing or expired. Refresh and try again.' })
   }
   next()
 }
@@ -132,9 +134,10 @@ function validateShopInput(body) {
   return { value: { shopName: body.shopName.trim(), faqs } }
 }
 
-function validateKnowledgeSource(body) {
+function validateKnowledgeSource(body, fromReply = false) {
   if (typeof body?.title !== 'string' || !body.title.trim()) return { error: 'A source title is required.' }
-  if (body.title.trim().length > 120) return { error: 'Source titles can be up to 120 characters.' }
+  const limit = fromReply ? 2000 : 120
+  if (body.title.trim().length > limit) return { error: `Source titles can be up to ${limit} characters.` }
   if (typeof body?.content !== 'string' || !body.content.trim()) return { error: 'Source text is required.' }
   if (body.content.trim().length > 20000) return { error: 'Source text can be up to 20,000 characters.' }
   return { value: { title: body.title.trim(), content: body.content.trim() } }
@@ -153,6 +156,7 @@ function pdfSourceTitle(fileName) {
 }
 
 function sendPdfUploadError(res, error) {
+  if (error.code === 'BUSY') return res.status(503).json({ error: pdfUploadMessage(error.code) })
   if (error instanceof PdfUploadError) return res.status(error.code === 'TOO_LARGE' ? 413 : 400).json({ error: pdfUploadMessage(error.code) })
   return res.status(503).json({ error: 'Could not process the PDF right now. Please try again.' })
 }
@@ -382,6 +386,7 @@ function serializeOwnerWidget(shop) {
     .filter((index) => index >= 0)
   return {
     publicWidgetId: shop.publicWidgetId,
+    replyEmailSetup: emailConfiguration(process.env, app.locals.mailTransport),
     enabled: Boolean(shop.widgetEnabled),
     callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
     appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled),
@@ -473,6 +478,14 @@ const callbackRequestLimiter = rateLimit({
   message: { error: 'Too many callback requests. Please try again shortly.' },
 })
 
+const resendVerificationLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many verification attempts. Please wait a minute.' },
+})
+
 const publicConversationLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 30,
@@ -530,6 +543,10 @@ app.get('/api/health', (req, res) => {
 })
 
 app.get('/api/auth/csrf', (req, res) => {
+  // Tabs share a cookie. Fetching a token in one must not invalidate another.
+  res.set('Cache-Control', 'no-store')
+  const current = validCsrfCookie(req)
+  if (current) return res.json({ csrfToken: current })
   const random = randomBytes(32).toString('base64url')
   const signature = createHmac('sha256', sessionSecret).update(random).digest('base64url')
   const csrfToken = `${random}.${signature}`
@@ -612,8 +629,8 @@ app.put('/api/shop', requireOwner, requireCsrf, requireDatabase, async (req, res
   }
 })
 
-function serializeCatalogueItem({ _id, name, type, description, pricePaise, published }) {
-  return { id: _id.toString(), name, type, description, pricePaise, published }
+function serializeCatalogueItem({ _id, name, type, description, pricePaise, published, customerVisible = false }) {
+  return { id: _id.toString(), name, type, description, pricePaise, published, customerVisible }
 }
 
 app.get('/api/catalogue', requireOwner, requireDatabase, async (req, res) => {
@@ -627,11 +644,13 @@ app.get('/api/catalogue', requireOwner, requireDatabase, async (req, res) => {
 })
 
 app.post('/api/catalogue', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
-  const item = CatalogueItemInput.safeParse(req.body)
+  const { customerVisible = false, ...input } = req.body || {}
+  if (typeof customerVisible !== 'boolean') return res.status(400).json({ error: 'Choose a valid visibility.' })
+  const item = CatalogueItemInput.safeParse(input)
   if (!item.success) return res.status(400).json({ error: 'Enter a name, type, description, and valid INR price with up to two decimal places.' })
   try {
     const shop = await getOrCreateOwnerShop(req.session.ownerId)
-    const created = await CatalogueItem.create({ ...item.data, shopId: shop._id, published: false })
+    const created = await CatalogueItem.create({ ...item.data, shopId: shop._id, published: customerVisible, customerVisible })
     return res.status(201).json({ item: serializeCatalogueItem(created) })
   } catch {
     return res.status(503).json({ error: 'Could not add the catalogue item. Please try again.' })
@@ -660,9 +679,11 @@ app.patch('/api/catalogue/:itemId', requireOwner, requireCsrf, requireDatabase, 
 
 app.patch('/api/catalogue/:itemId/publication', requireOwner, requireCsrf, requireDatabase, (req, res) => {
   if (!mongoose.isObjectIdOrHexString(req.params.itemId)) return res.status(404).json({ error: 'Catalogue item not found.' })
-  const { published } = req.body || {}
-  if (typeof published !== 'boolean') return res.status(400).json({ error: 'Choose whether to publish this item.' })
-  return updateCatalogueItem(req, res, { published })
+  const { published, customerVisible = false } = req.body || {}
+  if (typeof published !== 'boolean' || typeof customerVisible !== 'boolean' || (customerVisible && !published)) {
+    return res.status(400).json({ error: 'Choose a valid visibility.' })
+  }
+  return updateCatalogueItem(req, res, { published, customerVisible })
 })
 
 function serializeKnowledgeGap({ _id, question, count, lastSeenAt, status }) {
@@ -885,8 +906,19 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
     const conversationId = new mongoose.Types.ObjectId(req.params.conversationId)
-    const verified = !!ownerShop.conversations.id(conversationId)?.verifiedAt
+    const thread = ownerShop.conversations.id(conversationId)
+    if (!thread) return res.status(404).json({ error: 'Conversation not found in your shop.' })
+    const verified = !!thread.verifiedAt
+    const questionId = req.body.questionId
+    let draft
+    if (questionId !== undefined) {
+      const question = typeof questionId === 'string' && thread.messages.find(item =>
+        item.sender === 'visitor' && item._id.toString() === questionId)
+      if (!question) return res.status(400).json({ error: 'Choose a visitor question in this conversation.' })
+      draft = { _id: new mongoose.Types.ObjectId(), fromReply: true, title: question.text, content: text, published: false }
+    }
     const message = { sender: 'owner', text, idempotencyKey, createdAt: new Date(),
+      ...(draft ? { sourceId: draft._id } : {}),
       ...(verified ? { emailStatus: 'pending', emailShopName: ownerShop.shopName } : {}) }
     const shop = await Shop.findOneAndUpdate(
       {
@@ -894,7 +926,8 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
         ownerId: req.session.ownerId,
         conversations: { $elemMatch: { _id: conversationId, messages: { $not: { $elemMatch: { idempotencyKey } } } } },
       },
-      { $push: { 'conversations.$.messages': message } },
+      // One atomic write and one idempotency key cover both the reply and draft.
+      { $push: { 'conversations.$.messages': message, ...(draft ? { knowledgeSources: draft } : {}) } },
       { returnDocument: 'after', runValidators: true, projection: { conversations: 1 } },
     )
     let conversation = shop?.conversations.find((item) => item._id.equals(conversationId))
@@ -905,12 +938,15 @@ app.post('/api/conversations/:conversationId/messages', requireOwner, requireCsr
         return res.status(404).json({ error: 'Conversation not found in your shop.' })
       }
     }
+    const saved = conversation.messages.find(item => item.idempotencyKey === idempotencyKey)
+    if (saved.sender !== 'owner' || saved.text !== text || Boolean(saved.sourceId) !== Boolean(draft)) {
+      return res.status(409).json({ error: 'This request was already used. Refresh to check your previous reply.' })
+    }
     if (shop && verified) {
-      const saved = conversation.messages.find(item => item.idempotencyKey === idempotencyKey)
       try { await deliver(ownerShop, conversation, saved, app.locals.mailTransport) }
       catch { /* Reply already saved. Pending attempts can be recovered independently. */ }
     }
-    res.json({ conversation: serializeConversation(conversation, true) })
+    res.json({ conversation: serializeConversation(conversation, true), ...(saved.sourceId ? { draftId: saved.sourceId } : {}) })
   } catch {
     console.error('Could not save owner conversation message.')
     res.status(503).json({ error: 'Could not send the message. Please try again.' })
@@ -1145,7 +1181,9 @@ app.patch('/api/leads/:leadId/status', requireOwner, requireCsrf, requireDatabas
 })
 
 function serializeKnowledgeSource(source) {
-  return { id: source.id || source._id.toString(), title: source.title, content: source.content, published: Boolean(source.published), publishedContent: source.publishedContent || '', createdAt: source.createdAt }
+  return { id: source.id || source._id.toString(), title: source.title, content: source.content,
+    ...(source.fromReply ? { fromReply: true, publishedQuestion: source.publishedQuestion || '' } : {}),
+    published: Boolean(source.published), publishedContent: source.publishedContent || '', createdAt: source.createdAt }
 }
 
 app.get('/api/knowledge-sources', requireOwner, requireDatabase, async (req, res) => {
@@ -1179,14 +1217,14 @@ app.post('/api/knowledge-sources', requireOwner, requireCsrf, requireDatabase, a
 
 app.post('/api/knowledge-sources/upload-pdf', requireOwner, requireCsrf, requireDatabase, parsePdfRequestBody, async (req, res) => {
   const fileName = pdfUploadName(req.get('X-File-Name'))
-  let extractedText
+  let pdf
   try {
-    extractedText = await extractPdfText(req.body, fileName, req.get('Content-Type'))
+    pdf = await extractPdf(req.body, fileName, req.get('Content-Type'), req.get('X-PDF-OCR') === 'all')
   } catch (error) {
     logPdfUploadDiagnostic(error.stage || 'text_extraction', req, error)
     return sendPdfUploadError(res, error)
   }
-  const validation = validateKnowledgeSource({ title: pdfSourceTitle(fileName), content: extractedText })
+  const validation = validateKnowledgeSource({ title: pdfSourceTitle(fileName), content: pdf.text })
   if (validation.error) return res.status(400).json({ error: validation.error })
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
@@ -1196,7 +1234,7 @@ app.post('/api/knowledge-sources/upload-pdf', requireOwner, requireCsrf, require
       { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
     )
     if (!shop) return res.status(404).json({ error: 'Your shop could not be found.' })
-    res.status(201).json({ source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
+    res.status(201).json({ extraction: pdf.extraction, source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
   } catch (error) {
     console.error('Could not save extracted Knowledge Base PDF text:', error.message)
     res.status(503).json({ error: 'Could not save the extracted PDF text. Please try again.' })
@@ -1208,16 +1246,17 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
   let ownerShop
   try {
     ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
-    const ownsSource = await Shop.exists({ _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId })
+    const ownsSource = await Shop.exists({ _id: ownerShop._id, ownerId: req.session.ownerId,
+      knowledgeSources: { $elemMatch: { _id: req.params.sourceId, fromReply: { $ne: true } } } })
     if (!ownsSource) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
   } catch (error) {
     console.error('Could not verify Knowledge Base PDF replacement ownership:', error.message)
     return res.status(503).json({ error: 'Could not replace the source right now. Please try again.' })
   }
   const fileName = pdfUploadName(req.get('X-File-Name'))
-  let extractedText
+  let pdf
   try {
-    extractedText = await extractPdfText(req.body, fileName, req.get('Content-Type'))
+    pdf = await extractPdf(req.body, fileName, req.get('Content-Type'), req.get('X-PDF-OCR') === 'all')
   } catch (error) {
     logPdfUploadDiagnostic(error.stage || 'text_extraction', req, error)
     return sendPdfUploadError(res, error)
@@ -1225,12 +1264,12 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
   try {
     const shop = await Shop.findOneAndUpdate(
       { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
-      { $set: { 'knowledgeSources.$.content': extractedText } },
+      { $set: { 'knowledgeSources.$.content': pdf.text } },
       { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
     )
     const source = shop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
     if (!source) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
-    res.json({ source: serializeKnowledgeSource(source) })
+    res.json({ extraction: pdf.extraction, source: serializeKnowledgeSource(source) })
   } catch (error) {
     console.error('Could not replace Knowledge Base PDF text:', error.message)
     res.status(503).json({ error: 'Could not save the replacement PDF text. Your saved source was not changed.' })
@@ -1239,10 +1278,12 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
 
 app.patch('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
-  const validation = validateKnowledgeSource(req.body)
-  if (validation.error) return res.status(400).json({ error: validation.error })
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
+    const existing = ownerShop.knowledgeSources.id(req.params.sourceId)
+    if (!existing) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
+    const validation = validateKnowledgeSource(req.body, existing.fromReply)
+    if (validation.error) return res.status(400).json({ error: validation.error })
     const shop = await Shop.findOneAndUpdate(
       { _id: ownerShop._id, ownerId: req.session.ownerId, 'knowledgeSources._id': req.params.sourceId },
       { $set: { 'knowledgeSources.$.title': validation.value.title, 'knowledgeSources.$.content': validation.value.content } },
@@ -1268,8 +1309,14 @@ app.patch('/api/knowledge-sources/:sourceId/publication', requireOwner, requireC
     const currentContent = currentSource.content
     const published = req.body.published
     const setValues = { 'knowledgeSources.$.published': published, 'knowledgeSources.$.publishedContent': published ? currentContent : '' }
+    if (currentSource.fromReply) {
+      if (published && (req.body.title !== currentSource.title || req.body.content !== currentContent)) {
+        return res.status(409).json({ error: 'Review the latest question and answer before publishing.' })
+      }
+      setValues['knowledgeSources.$.publishedQuestion'] = published ? currentSource.title : ''
+    }
     const shop = await Shop.findOneAndUpdate(
-      { _id: ownerShop._id, ownerId: req.session.ownerId, knowledgeSources: { $elemMatch: { _id: req.params.sourceId, content: currentContent } } },
+      { _id: ownerShop._id, ownerId: req.session.ownerId, knowledgeSources: { $elemMatch: { _id: req.params.sourceId, title: currentSource.title, content: currentContent } } },
       { $set: setValues },
       { returnDocument: 'after', runValidators: true, projection: { knowledgeSources: 1 } },
     )
@@ -1299,16 +1346,27 @@ app.delete('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requir
   }
 })
 
-export function readPublishedShopKnowledge(shop, query) {
-  const publishedKeys = new Set(shop.publishedFaqKeys || [])
-  const publishedFaqs = (shop.faqs || []).filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
-  const faqAnswer = answerFromPublishedFaqs(query, publishedFaqs)
-  if (faqAnswer !== noKnowledgeAnswer) return { found: true, answer: faqAnswer }
+function publishedKnowledge(shop) {
+  const keys = new Set(shop.publishedFaqKeys || [])
+  const faqs = (shop.faqs || []).filter((faq, index) => keys.has(faqPublicationKey(faq, index)))
+  const sources = []
+  for (const source of shop.knowledgeSources || []) {
+    if (!source.published || !source.publishedContent?.trim()) continue
+    if (source.fromReply) {
+      // Use both approved snapshots. The edited question may still be private.
+      if (source.publishedQuestion) faqs.push({ question: source.publishedQuestion, answer: source.publishedContent, fromReply: true })
+    } else {
+      sources.push({ published: true, publishedContent: source.publishedContent })
+    }
+  }
+  return { faqs, sources }
+}
 
-  const publishedSources = (shop.knowledgeSources || [])
-    .filter((source) => source.published && typeof source.publishedContent === 'string' && source.publishedContent.trim())
-    .map((source) => ({ title: source.title, published: true, publishedContent: source.publishedContent }))
-  const sourceAnswer = findPublishedKnowledgeAnswer(query, publishedSources)
+export function readPublishedShopKnowledge(shop, query) {
+  const { faqs, sources } = publishedKnowledge(shop)
+  const faqAnswer = answerFromPublishedFaqs(query, faqs)
+  if (faqAnswer !== noKnowledgeAnswer) return { found: true, answer: faqAnswer }
+  const sourceAnswer = findPublishedKnowledgeAnswer(query, sources)
   return sourceAnswer ? { found: true, answer: sourceAnswer } : { found: false, answer: null }
 }
 
@@ -1343,43 +1401,44 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Diagnostic-Id', diagnosticId)
     const agentRequested = req.body?.agentMode === true
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Agent-Request', agentRequested ? 'requested' : 'standard')
-    if (agentRequested) {
-      const config = readOwnerAgentConfiguration()
-      const outcome = ownerAgentRequestDisposition(req.body, config)
-      if (outcome === 'disabled' || outcome === 'missing_api_key') {
-        reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config)
-        return res.json({
-          answer: await answerFromShop(question, shop, undefined, diagnosticId),
-          agentStatus: outcome,
-          agentMessage: outcome === 'disabled'
-            ? 'Agent preview is disabled in the backend; showing the standard preview.'
-            : 'The agent Gemini key is not configured in the backend; showing the standard preview.',
-        })
-      }
-      const result = await runOwnerAgentWithFallback(
-        { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs).invoke(question) },
-        () => answerFromShop(question, shop, undefined, diagnosticId),
-      )
-      reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config)
-      if (result.agentStatus !== 'used') {
-        result.agentStatus = 'agent_failure'
-        result.agentMessage = 'The agent call failed; showing the standard preview.'
-      }
-      if (result.appointmentSlot) {
-        const { serviceName, slotStart, timezone } = result.appointmentSlot
-        delete result.appointmentSlot
-        if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
-          const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
-          result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
-        }
-      }
-      if (result.knowledgeGapOffered) {
-        delete result.knowledgeGapOffered
-        result.knowledgeGapOffer = createKnowledgeGapOffer(shop._id, req.sessionID, sessionSecret)
-      }
-      return res.json(result)
+    const config = agentRequested ? readOwnerAgentConfiguration() : null
+    const outcome = agentRequested ? ownerAgentRequestDisposition(req.body, config) : null
+    if (!agentRequested || outcome === 'disabled' || outcome === 'missing_api_key') {
+      const result = await answerWithMemory({
+        shop, scope: 'preview:' + req.sessionID, chatId: req.body.chatId, question,
+        knowledge: query => answerFromShop(query, shop, undefined, diagnosticId),
+      })
+      if (!agentRequested) return res.json(result)
+      reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config)
+      return res.json({
+        ...result, agentStatus: outcome,
+        agentMessage: outcome === 'disabled'
+          ? 'Agent preview is disabled in the backend; showing the standard preview.'
+          : 'The agent Gemini key is not configured in the backend; showing the standard preview.',
+      })
     }
-    res.json({ answer: await answerFromShop(question, shop, undefined, diagnosticId) })
+    const result = await runOwnerAgentWithFallback(
+      { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs).invoke(question) },
+      () => answerFromShop(question, shop, undefined, diagnosticId),
+    )
+    reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config)
+    if (result.agentStatus !== 'used') {
+      result.agentStatus = 'agent_failure'
+      result.agentMessage = 'The agent call failed; showing the standard preview.'
+    }
+    if (result.appointmentSlot) {
+      const { serviceName, slotStart, timezone } = result.appointmentSlot
+      delete result.appointmentSlot
+      if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
+        const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
+        result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
+      }
+    }
+    if (result.knowledgeGapOffered) {
+      delete result.knowledgeGapOffered
+      result.knowledgeGapOffer = createKnowledgeGapOffer(shop._id, req.sessionID, sessionSecret)
+    }
+    return res.json(result)
   } catch (error) {
     console.error('Could not generate chat preview:', error.message)
     res.status(503).json({ error: 'Could not load chat preview from your shop data.' })
@@ -1392,7 +1451,8 @@ app.get('/api/public/widgets/:widgetId', publicWidgetLimiter, requireDatabase, a
   try {
     const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
-    res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
+    res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
+      ...(shop.callbackRequestsEnabled && { replyEmailEnabled: emailConfiguration(process.env, app.locals.mailTransport).ready }), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
   } catch (error) {
     console.error('Could not load public widget:', error.message)
     res.status(503).json({ error: publicWidgetUnavailable })
@@ -1426,6 +1486,9 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
     if (!privatePreview && type === 'human_handoff' && req.body.emailConsent === true) {
       const address = z.string().trim().max(254).email().safeParse(req.body.email)
       if (!address.success) return res.status(400).json({ error: 'Enter a valid email address for replies.' })
+      if (!emailConfiguration(process.env, app.locals.mailTransport).ready) {
+        return res.status(503).json({ error: 'Email is unavailable. Uncheck email to send your question and continue in chat.' })
+      }
       invitation = verification(address.data)
     }
     const leadId = new mongoose.Types.ObjectId()
@@ -1445,7 +1508,7 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
       _id: conversationId,
       leadId,
       tokenHash,
-      ...invitation?.fields,
+      ...(invitation && { ...invitation.fields, verificationAttemptAt: new Date() }),
       messages: [{ sender: 'visitor', text: question.trim(), idempotencyKey, createdAt: new Date() }],
     } : null
     const query = { ...scope, leads: { $not: { $elemMatch: { idempotencyKey } } } }
@@ -1466,7 +1529,8 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
           if (!duplicateConversation || (!privatePreview && duplicateConversation.tokenHash !== tokenHash)) {
             return res.status(409).json({ error: privatePreview ? 'This handoff request was already submitted. Check Leads to continue.' : 'This handoff request was already submitted. Refresh the widget to continue.' })
           }
-          return res.status(200).json({ success: true, conversationId: duplicateConversation._id.toString() })
+          return res.status(200).json({ success: true, conversationId: duplicateConversation._id.toString(),
+            emailVerification: verificationView(duplicateConversation)?.state })
         }
         return res.status(200).json({ success: true })
       }
@@ -1484,6 +1548,19 @@ async function submitContactRequest(req, res, scope, { privatePreview = false } 
     res.status(503).json({ error: 'Could not save your request. Please try again.' })
   }
 }
+
+app.post('/api/public/widgets/:widgetId/conversations/:conversationId/resend-verification', resendVerificationLimiter, requireDatabase, async (req, res) => {
+  const { widgetId, conversationId } = req.params
+  const token = req.get('X-Conversation-Token') || ''
+  if (!widgetIdPattern.test(widgetId) || !mongoose.isObjectIdOrHexString(conversationId) || !/^[a-f0-9]{64}$/i.test(token)) {
+    return res.sendStatus(404)
+  }
+  try {
+    const result = await resendVerification(widgetId, conversationId, token, app.locals.mailTransport)
+    if (!result) return res.sendStatus(404)
+    return res.set('Cache-Control', 'no-store').json({ verification: result })
+  } catch { return res.sendStatus(503) }
+})
 
 app.post('/api/public/widgets/:widgetId/conversations/:conversationId/verify-email', publicConversationLimiter, requireDatabase, async (req, res) => {
   const { widgetId, conversationId } = req.params
@@ -1509,7 +1586,8 @@ app.get('/api/public/widgets/:widgetId/conversations/:conversationId', publicCon
     }).select('conversations')
     const conversation = shop?.conversations.find((item) => item._id.toString() === conversationId)
     if (!conversation) return res.status(404).json({ error: 'Conversation not found.' })
-    res.json({ messages: serializeConversation(conversation).messages })
+    res.json({ messages: serializeConversation(conversation).messages,
+      ...(conversation.tokenHash === hashConversationToken(token) && { verification: verificationView(conversation) }) })
   } catch {
     console.error('Could not load public conversation.')
     res.status(503).json({ error: 'Could not load this conversation. Please try again.' })
@@ -1737,21 +1815,22 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
   if (!question) return res.status(400).json({ error: 'Enter a question.' })
   if (question.length > 500) return res.status(400).json({ error: 'Questions can be up to 500 characters.' })
   try {
-    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources')
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources appointmentRequestsEnabled availabilityEnabled availabilityServiceName')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
-    const publishedKeys = new Set(shop.publishedFaqKeys || [])
-    const publishedFaqs = shop.faqs.filter((faq, index) => publishedKeys.has(faqPublicationKey(faq, index)))
-    const faqAnswer = answerFromPublishedFaqs(question, publishedFaqs)
-    const publishedSources = shop.knowledgeSources
-      .filter((source) => source.published && source.publishedContent)
-      .map((source) => ({ published: true, publishedContent: source.publishedContent }))
-    let answer = faqAnswer !== noKnowledgeAnswer ? faqAnswer : findPublishedKnowledgeAnswer(question, publishedSources)
-    if (!answer && req.body.installTest === true) {
-      answer = await widgetPilot(widgetId, question, publishedSources, readOwnerAgentConfiguration())
-    } else if (!answer && process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
-      pilotReason('missing_install_marker')
-    }
-    res.json({ shopName: shop.shopName, answer: answer || noKnowledgeAnswer })
+    const { faqs, sources } = publishedKnowledge(shop)
+    const result = await answerWithMemory({
+      shop, scope: 'widget:' + widgetId, chatId: req.body.chatId, question,
+      async knowledge(query) {
+        const answer = await answerFromPublishedShop(query, faqs, sources)
+        if (answer || query !== question) return answer
+        if (req.body.installTest === true) return widgetPilot(widgetId, question, sources, readOwnerAgentConfiguration())
+        if (process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
+          pilotReason('missing_install_marker')
+        }
+        return null
+      },
+    })
+    res.json({ shopName: shop.shopName, ...result })
   } catch (error) {
     console.error('Could not answer public widget question:', error.message)
     res.status(503).json({ error: publicWidgetUnavailable })
