@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { after, test } from 'node:test'
@@ -30,8 +31,7 @@ async function owner() {
 }
 
 test('verified conversation mail, independent retry and isolation', async () => {
-  const uri = process.env.SHOPREPLY_TEST_MONGODB_URI
-  assert.ok(uri)
+  const uri = testDatabaseUri()
   await connectDatabase(uri, { dbName: 'email_' + randomBytes(12).toString('hex') })
   const a = await owner(), b = await owner()
   const base = '/api/public/widgets/' + a.widget

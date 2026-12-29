@@ -1,3 +1,4 @@
+import { ownerFetch as fetch } from './ownerFetch.js'
 import { useEffect, useState } from 'react'
 
 export default function InsightsPage() {

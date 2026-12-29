@@ -1,13 +1,9 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, before, test } from 'node:test'
-import dotenv from 'dotenv'
 import mongoose from 'mongoose'
 import request from 'supertest'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), '../.env') })
 
 const databaseName = `sr_agent_route_${Date.now()}`
 const password = `Test-${randomBytes(18).toString('base64url')}`
@@ -19,8 +15,7 @@ let previousEnabled
 let previousApiKey
 
 before(async () => {
-  const uri = process.env.MONGODB_URI?.trim()
-  assert.ok(uri, 'MONGODB_URI must be configured for the isolated agent route test')
+  const uri = testDatabaseUri()
   previousEnabled = process.env.SHOPREPLY_AGENT_ENABLED
   previousApiKey = process.env.SHOPREPLY_AGENT_GEMINI_API_KEY
   process.env.SHOPREPLY_AGENT_ENABLED = 'false'

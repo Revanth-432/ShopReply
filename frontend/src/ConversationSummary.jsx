@@ -1,3 +1,4 @@
+import { ownerFetch as fetch } from './ownerFetch.js'
 import { useState } from 'react'
 
 const sections = [

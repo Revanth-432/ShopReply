@@ -1,3 +1,4 @@
+import { answerKey, lookupFact } from './businessFacts.js'
 import { localSemanticAnswer } from './localSearch.js'
 
 export const noKnowledgeAnswer = 'I don’t have that information yet.'
@@ -244,6 +245,7 @@ function policyMatcher(question) {
   }
   if (asksAboutPayments(text)) return isPaymentList
   const method = text.match(/^(?:(?:can|may) (?:i|we) (?:pay (?:using|with|via|by|in)|use)|do you (?:take|accept|support)) (?:a |my )?(upi|cash|(?:(?:credit|debit) )?cards?|paypal|bank transfer)$/)
+    || text.match(/^(?:is|are) (upi|cash|(?:(?:credit|debit) )?cards?|paypal|bank transfer) (?:accepted|supported)$/)
   if (method) {
     const name = method[1].replace(/cards?$/, 'cards?')
     const mentioned = new RegExp('\\b' + name + '\\b', 'i')
@@ -269,9 +271,9 @@ function directAnswer(question, faqs, policy) {
   const query = canonical(text)
   const exact = faqs.filter(faq => canonical(faq.question) === query)
   if (exact.length) {
-    const explicit = exact.find(faq => !faq.fromReply)
-    if (explicit) return explicit.answer
-    return new Set(exact.map(faq => faq.answer)).size === 1 ? exact[0].answer : noKnowledgeAnswer
+    const explicit = exact.filter(faq => !faq.fromReply)
+    const choices = explicit.length ? explicit : exact
+    return new Set(choices.map(faq => answerKey(faq.answer, faq.question))).size === 1 ? choices[0].answer : noKnowledgeAnswer
   }
 
   if (/^(?:hi|hello|hey)(?: there)?[!.?]*$/.test(text)) return 'Hi! How can I help you today?'
@@ -321,7 +323,7 @@ function searchSources(question, sources, policy) {
         if (!words.every(word => blockWords.has(word))) continue
         if (priceQuestion.test(question) && !money.test(block)) continue
       }
-      const key = parkingOnly ? parkingAnswerKey(block) : policy && isPaymentList(block) ? paymentKey(block) : block
+      const key = parkingOnly ? parkingAnswerKey(block) : policy && isPaymentList(block) ? paymentKey(block) : answerKey(block)
       if (!answers.has(key)) answers.set(key, title ? `${title}: ${block}` : block)
       if (answers.size > 1) break
     }
@@ -331,6 +333,8 @@ function searchSources(question, sources, policy) {
 }
 
 export function findKnowledgeAnswer(question, sources = [], policy = policyMatcher(expandChat(question))) {
+  const fact = lookupFact(expandChat(question), [], sources, sourceBlocks)
+  if (fact !== undefined) return fact
   const matches = searchSources(expandChat(question), sources, policy)
   return matches.size === 1 ? matches.values().next().value : null
 }
@@ -344,18 +348,24 @@ export function answerFromPublishedFaqs(question, publishedFaqs = []) {
   const policy = policyMatcher(question)
   const direct = directAnswer(question, publishedFaqs, policy)
   if (direct) return direct
+  const fact = lookupFact(question, publishedFaqs, [], sourceBlocks)
+  if (fact !== undefined) return fact || noKnowledgeAnswer
+  return topicAnswer(question, publishedFaqs, policy) || noKnowledgeAnswer
+}
+
+function topicAnswer(question, publishedFaqs, policy) {
   // A shared word like "open" must not mask a specific Sunday policy.
-  if (policy) return noKnowledgeAnswer
+  if (policy) return null
 
   const questionTerms = terms(question)
-  if (!questionTerms.length) return noKnowledgeAnswer
-  const answers = new Set()
+  if (!questionTerms.length) return null
+  const answers = new Map()
   for (const faq of publishedFaqs) {
     if (priceQuestion.test(question) && !money.test(faq.answer)) continue
     const faqTerms = new Set(terms(`${faq.question} ${faq.answer}`))
-    if (questionTerms.every(term => faqTerms.has(term))) answers.add(faq.answer)
+    if (questionTerms.every(term => faqTerms.has(term))) answers.set(answerKey(faq.answer, faq.question), faq.answer)
   }
-  return answers.size === 1 ? answers.values().next().value : noKnowledgeAnswer
+  return answers.size === 1 ? answers.values().next().value : null
 }
 
 async function searchLocally(question, faqs, sources, policy) {
@@ -416,12 +426,27 @@ function withQuestionLists(faqs, sources) {
   return { questions, notes }
 }
 
-export async function answerFromPublishedShop(question, faqs = [], sources = []) {
+function publishedLookup(question, faqs, sources) {
   const { questions, notes } = withQuestionLists(faqs, publishedOnly(sources))
-  const faq = answerFromPublishedFaqs(question, questions)
-  if (faq !== noKnowledgeAnswer) return faq
   const query = expandChat(question)
-  return searchLocally(query, questions, notes, policyMatcher(query))
+  const policy = policyMatcher(query)
+  const direct = directAnswer(query, questions, policy)
+  if (direct) return { answer: direct === noKnowledgeAnswer ? null : direct }
+  const fact = lookupFact(query, questions, notes, sourceBlocks)
+  if (fact !== undefined) return { answer: fact }
+  const faq = topicAnswer(query, questions, policy)
+  if (faq) return { answer: faq }
+  return { query, questions, notes, policy }
+}
+
+export function publishedTextAnswer(question, faqs, sources) {
+  const result = publishedLookup(question, faqs, sources)
+  return 'answer' in result ? result.answer : findKnowledgeAnswer(result.query, result.notes, result.policy)
+}
+
+export async function answerFromPublishedShop(question, faqs = [], sources = []) {
+  const result = publishedLookup(question, faqs, sources)
+  return 'answer' in result ? result.answer : searchLocally(result.query, result.questions, result.notes, result.policy)
 }
 
 export async function semanticAnswer(question, shop, chooseCandidate = requestCandidateId, requestId) {
@@ -482,6 +507,9 @@ export async function answerFromShop(question, shop, chooseCandidate = requestCa
     reportDiagnostic(requestId, 'skipped', { reason: 'direct_answer' })
     return direct
   }
+
+  const fact = lookupFact(question, faqs, sources, sourceBlocks)
+  if (fact !== undefined) return fact || noKnowledgeAnswer
 
   const localAnswer = chooseCandidate === requestCandidateId
     ? await searchLocally(question, faqs, sources, policy)

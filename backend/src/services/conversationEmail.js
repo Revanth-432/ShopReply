@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import Shop from '../models/Shop.js'
+import { z } from 'zod'
 
 const retryWindow = 23 * 60 * 60 * 1000
 const lease = 60_000
@@ -13,7 +14,7 @@ function frontendUrl(value) {
   const url = new URL(value)
   const local = ['localhost', '127.0.0.1'].includes(url.hostname)
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw Error()
-  if (url.username || url.password) throw Error()
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw Error()
   return { base: url.origin, local }
 }
 
@@ -24,9 +25,13 @@ export function emailConfiguration(env = process.env, transport) {
   catch { missing.push('SHOPREPLY_PUBLIC_URL') }
   if (!(env.SHOPREPLY_EMAIL_SECRET?.trim().length >= 32)) missing.push('SHOPREPLY_EMAIL_SECRET')
   const sender = env.SHOPREPLY_EMAIL_FROM?.trim()
-  if (!transport && !sender) missing.push('SHOPREPLY_EMAIL_FROM')
-  if (!transport && !env.RESEND_API_KEY?.trim()) missing.push('RESEND_API_KEY')
-  return { ready: !missing.length, missing, local, testSender: /@resend\.dev>?$/i.test(sender || '') }
+  const address = /^[^<>\r\n]+<([^<>]+)>$/.exec(sender)?.[1] ?? sender
+  const testSender = /@resend\.dev$/i.test(address || '')
+  if (!transport && (!z.email().safeParse(address).success || (testSender && (!local || address.toLowerCase() !== 'onboarding@resend.dev')))) {
+    missing.push('SHOPREPLY_EMAIL_FROM')
+  }
+  if (!transport && !/^re_[A-Za-z0-9_-]{10,}$/.test(env.RESEND_API_KEY || '')) missing.push('RESEND_API_KEY')
+  return { ready: !missing.length, missing, local, testSender }
 }
 
 export function origin() {
@@ -36,7 +41,7 @@ export function origin() {
 
 export async function resend({ to, subject, text, key }) {
   const { RESEND_API_KEY, SHOPREPLY_EMAIL_FROM: from } = process.env
-  if (!RESEND_API_KEY || !from) throw Error()
+  if (!emailConfiguration().ready) throw Error()
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
     headers: { Authorization: `Bearer ${RESEND_API_KEY}`, 'Content-Type': 'application/json', 'Idempotency-Key': key },

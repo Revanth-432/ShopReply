@@ -1,3 +1,4 @@
+import { itemKey, priceSubject } from './businessFacts.js'
 import CatalogueItem from '../models/CatalogueItem.js'
 import { formatCataloguePrice, resolveCatalogueBudget } from './catalogue.js'
 
@@ -52,7 +53,11 @@ export async function catalogueChat(shopId, question) {
   const products = /\bproducts?\b/.test(text)
   const type = services === products ? null : services ? 'service' : 'product'
   const items = await customerItems(shopId, type)
-  const matches = terms.length ? items.filter(item => matchesName(item.name, terms)) : items
+  const subject = terms.length && (budget ? terms.join(' ') : priceSubject(question))
+  const matches = !terms.length ? items : items.filter(item =>
+    subject && item.type === 'service'
+      ? itemKey(item.name).replaceAll(' ', '') === subject.replaceAll(' ', '')
+      : matchesName(item.name, terms))
   if (!matches.length) return null
 
   const cap = budget && Math.round(budget.amount * 100)

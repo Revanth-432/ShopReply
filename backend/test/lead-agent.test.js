@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { test } from 'node:test'
@@ -46,7 +47,7 @@ async function owner() {
 
 test('only the owner can review an approved callback excerpt, with no business writes', async t => {
   const dbName = 'sr_review_' + randomBytes(12).toString('hex')
-  await connectDatabase(process.env.SHOPREPLY_TEST_MONGODB_URI || process.env.MONGODB_URI, { dbName })
+  await connectDatabase(testDatabaseUri(), { dbName })
   const previous = process.env.SHOPREPLY_AGENT_GEMINI_API_KEY
   process.env.SHOPREPLY_AGENT_GEMINI_API_KEY = 'fictional'
   t.after(async () => {

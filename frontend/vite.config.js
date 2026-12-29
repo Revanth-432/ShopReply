@@ -2,7 +2,8 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  cacheDir: mode === 'storefront' ? 'node_modules/.vite-storefront' : 'node_modules/.vite-dashboard',
   plugins: [
     react(),
     {
@@ -36,4 +37,4 @@ export default defineConfig({
       },
     },
   },
-})
+}))

@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -5,11 +6,9 @@ import { createServer } from 'node:net'
 import { readFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { resolve } from 'node:path'
-import dotenv from 'dotenv'
 import { after, test } from 'node:test'
 
 const backendRoot = resolve(import.meta.dirname, '..')
-dotenv.config({ path: resolve(backendRoot, '.env') })
 
 let devServer
 
@@ -45,8 +44,7 @@ async function waitForDatabaseReady(baseUrl, child) {
 }
 
 test('PDF upload succeeds through an authenticated HTTP route under the npm dev watch runtime', async () => {
-  const configuredUri = process.env.MONGODB_URI?.trim()
-  assert.ok(configuredUri, 'MONGODB_URI must be set to run this isolated HTTP test')
+  const configuredUri = testDatabaseUri()
   const databaseName = `sr_pdf_watch_${Date.now()}`
   const isolatedUri = new URL(configuredUri)
   isolatedUri.pathname = `/${databaseName}`

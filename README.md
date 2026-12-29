@@ -14,10 +14,10 @@ After installing dependencies in both folders, open **three PowerShell terminals
 | Terminal | Change directory | Start | Check |
 | --- | --- | --- | --- |
 | 1 · Backend | `cd D:\Projects\ShopReply\backend` | `npm run dev` | [API health · 3001](http://127.0.0.1:3001/api/health) should show a connected database |
-| 2 · Dashboard | `cd D:\Projects\ShopReply\frontend` | `npm run dev -- --port 5173 --strictPort` | [Owner dashboard · 5173](http://127.0.0.1:5173/) |
-| 3 · Storefront | `cd D:\Projects\ShopReply\frontend` | `npm run dev:demo -- --strictPort` | [Open install-test.html · 4174](http://127.0.0.1:4174/install-test.html) |
+| 2 · Dashboard | `cd D:\Projects\ShopReply\frontend` | `npm run dev` | [Owner dashboard · 5173](http://127.0.0.1:5173/) |
+| 3 · Storefront | `cd D:\Projects\ShopReply\frontend` | `npm run dev:demo` | [Demo storefront · 4174](http://127.0.0.1:4174/demo.html) |
 
-Use the exact storefront URL above. Opening the same page on 5173 skips the pilot. `--strictPort` stops Vite from silently switching ports.
+The two npm scripts use separate Vite modes and dependency caches. Both bind to loopback on fixed ports. Stop any previous copy in its own terminal first. For the optional Gemini pilot only, open [install-test.html on 4174](http://127.0.0.1:4174/install-test.html). Opening that page on 5173 skips the pilot.
 
 **Backend settings** in `backend/.env` (placeholders only). Restart terminal 1 after configuration changes.
 
@@ -40,7 +40,7 @@ In PowerShell, open the first terminal:
 
 ```powershell
 cd D:\Projects\ShopReply\backend
-Copy-Item .env.example .env
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 notepad .env
 npm install
 npm run dev
@@ -61,6 +61,33 @@ npm run dev
 ```
 
 Open the local URL printed by Vite, usually `http://127.0.0.1:5173`. Create an owner account on first use, then sign in. The existing dashboard appears after authentication. Sign out from the account area at the bottom of the sidebar.
+
+## Run the regression suite safely
+
+Use a dedicated disposable MongoDB instance. Tests require `SHOPREPLY_TEST_MONGODB_URI` and never fall back to `MONGODB_URI`. The runner refuses a shared host and port, even with different database names. Use a separate cluster if your app runs on Atlas. Use only test credentials with no access to application data. The guard cannot identify every alias for a server.
+
+For a local test server, open a separate PowerShell terminal with MongoDB installed. Change the MongoDB version folder if needed.
+
+```powershell
+cd D:\Projects\ShopReply
+$db = Join-Path $env:TEMP ("shopreply-tests-" + [guid]::NewGuid())
+New-Item -Type Directory -Path $db
+& "C:\Program Files\MongoDB\Server\8.3\bin\mongod.exe" --dbpath $db --bind_ip 127.0.0.1 --port 27018
+```
+
+In a second terminal, after installing dependencies in each folder, run the following commands.
+
+```powershell
+cd D:\Projects\ShopReply\backend
+$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27018/shopreply_test'
+npm test
+cd ..\frontend
+npm test
+npm run lint
+npm run build
+```
+
+Stop the disposable server with Ctrl+C when done. Tests create separate databases with generated names and some fixtures leave their databases on that instance. The PDF watch test starts a child server using only the validated test address. Integration tests disable configured live providers before loading the app. The suite uses mock model calls, a fake mailbox, the real local embedding model and local PDF/OCR workers.
 
 ## Knowledge Base
 
@@ -109,7 +136,9 @@ SHOPREPLY_AGENT_MODEL=gemini-3.5-flash-lite
 SHOPREPLY_AGENT_TIMEOUT_MS=4500
 ```
 
-These are separate settings. Do not replace `SEMANTIC_MODEL_API_KEY`, `SEMANTIC_MODEL_BASE_URL`, or `SEMANTIC_MODEL_NAME`; those continue to control the existing semantic preview. The agent accepts a maximum 500-character question, makes one structured Gemini classification call and, when needed, a translation call within the same 500–5,000 ms model budget. It runs at most four graph nodes (with a recursion limit of five) and is limited to six agent requests per owner per minute. Its read-only tools are `searchKnowledge` for published FAQs and Knowledge Base text, `checkAvailability` for the shop's service schedule, and `searchCatalogue` for published product and service names and INR prices. The app formats verified slot details and booking status directly. Translation uses only the selected published excerpt, preserves numeric facts such as prices, and falls back to the original excerpt if the translation fails its checks. Contact forms submit directly to ShopReply. Without an API key, the standard preview is used with a clear note.
+These are separate settings. Do not replace `SEMANTIC_MODEL_API_KEY`, `SEMANTIC_MODEL_BASE_URL`, or `SEMANTIC_MODEL_NAME`; those continue to control the existing semantic preview. The agent accepts a maximum 500-character question, with a configurable 500–5,000 ms provider budget. Simple service or product lists with an explicit ceiling can use the local catalogue tool directly. Other questions use structured Gemini classification and may need a translation call. A temporary HTTP 502, 503 or 504 during classification can trigger one retry within the remaining time. Throttled, invalid or timed-out responses do not trigger a classifier retry. It runs at most four graph nodes (with a recursion limit of five) and is limited to six agent requests per owner per minute. Its read-only tools are `searchKnowledge` for published FAQs and Knowledge Base text, `checkAvailability` for the shop's service schedule, and `searchCatalogue` for published product and service names and INR prices. The app formats verified slot details and booking status directly. Translation uses only the selected published excerpt, preserves numeric facts such as prices, and falls back to the original excerpt if the translation fails its checks. Contact forms submit directly to ShopReply. Without an API key, the standard preview is used with a clear note.
+
+To check the budget filter, use a fictional service priced at ₹400 and compare **400 se kam services** with **400 tak services**. The first excludes it and the second includes it. An empty result is valid. In development, look for `path` equal to `local_budget` and `attempts` equal to 0 in the agent diagnostic. The `used` outcome means the agent completed the request. It does not prove a Gemini call. For a failure, match the response's `X-ShopReply-Diagnostic-Id` to `requestId` and inspect the duration, stage, timeout, provider status when supplied and fallback reason. Never share credentials or chat content.
 
 ### Start the apps and run the browser smoke test
 
@@ -155,7 +184,13 @@ Run `npm run test:knowledge-gaps` from `backend` to check the workflow using moc
 
 ### Customer catalogue
 
-When adding an item, select **Show in customer chat** to publish it immediately. Otherwise it starts as a draft. On existing items choose **Visibility → Customer chat**. Items previously published to the private agent stay private until you change this setting. **Private agent only** hides an item from customers and the standard preview. **Draft** also hides it from the agent. Edits to visible items apply on the next question. An enabled widget is still required.
+**Shop setup** checks saved FAQs and compares published information when opened or saved. Warnings flag likely incomplete questions, different answers to the same question, conflicting simple INR prices and appointment hours outside explicit opening times. These are review prompts. Resolve the conflict in the original FAQ, Knowledge Base, catalogue or schedule. Review and publish your changes manually. The checker reads the approved text of PDF and text sources, which share the same storage. It cannot reliably interpret every condition, discount, timetable or document layout.
+
+Keep distinct services fully named, including age groups. For a list without a catalogue, publish a plain-text source such as `Services: Trial lesson, Group lesson.` or use a `Services:` heading followed by consecutive bullet lines. An exact manual FAQ takes priority in knowledge lookup. Equivalent simple price statements can match together. Different prices for one subject without a clear authoritative FAQ are left unanswered.
+
+When adding an item, select **Show in customer chat** to publish it immediately. Otherwise it starts as a draft. On existing items choose **Visibility → Customer chat**. Items previously published to the private agent stay private until you change this setting. **Private agent only** hides an item from customers and the standard preview. **Draft** also hides it from the agent. Edits to visible items apply on the next question. An enabled widget is still required. **Delete** asks for confirmation and removes only that item from the current shop. It leaves the appointment setup unchanged.
+
+For a recovery check, open the dashboard in a separate browser profile with a fictional account. Remove only the `shopreply.csrf` cookie and add a test catalogue item. The dashboard checks the account and refreshes the token once after an explicit rejection. Confirm there is just one item after refresh. Remove the `shopreply.sid` cookie and open Catalogue again. Sign in again to continue. A network error or ambiguous save result does not cause an automatic resubmission.
 
 Try “Show me the catalogue”, “What services do you offer?”, “Products under ₹500” and “How much is a haircut?”. Results show names, types, prices and descriptions, with more items available through **Show more**. The catalogue does not track live stock or appointment availability.
 
@@ -170,7 +205,11 @@ Start with **Agent preview** off. Make at least two services visible in customer
 5. Try “What are your opening hours?” and “What about Sunday?” or “What payment methods do you accept?” and “And UPI?” Answers depend on the shop’s saved information.
 6. Click **New chat** and ask “How much is it?” again. The bot should ask which item. New chat only resets the bot. Existing human conversations and requests stay separate.
 
-### Telugu and Hindi typed in English letters
+### English, Telugu, Roman Telugu, Hindi and Hinglish
+
+For a fictional shop, try “Haircut price?”, “Haircut ధర ఎంత?”, “Haircut ki entha charge chestaru?”, “Haircut की कीमत कितनी है?” and “Haircut ka price kitna hai?”. Compare the saved amount and check that a kids-only price cannot answer a general service question. Ask “మీ దగ్గర ఏ సేవలు ఉన్నాయి?” or “आप क्या सेवाएँ देते हैं?” to see a localized list. Common question frames, lists, prices and fallback messages are handled locally. Item names and custom policies can stay in their original language.
+
+With an item at exactly ₹500, “500 se kam services” and “500 ke andar services” exclude it. “500 tak services” includes it. These are the same boundaries as “under” and “up to”. A budget-only follow-up filters the current list when there is one.
 
 Use the same English chat box with **Agent preview** off or in the public widget. Ask “mi store eppudu open?”, “mee shop ekkada undi?” or “aapki dukaan kab khulti hai?”. To try a follow-up, ask “hair spa unda?” and then “dani price entha?” with Hair Spa in the visible catalogue.
 
@@ -191,7 +230,7 @@ Run `node --test test/chat-memory.test.js` in the backend with `SHOPREPLY_TEST_M
 3. Return to **Catalogue** and set Haircut to **Draft**. Ask the budget question again and verify that there is no match. Edit the unpublished item, save, and verify the new price appears in preview only after you publish the item again. Changes to an already published item are visible to the private agent as soon as they are saved.
 4. Sign in to a second fictional shop, publish a ₹350 Trial lesson there, and ask the same budget question. Verify that this shop lists only Trial lesson and that its owner cannot see the first shop’s items in **Catalogue**. The catalogue has no connection to the appointment schedule.
 
-Run `npm run test:catalogue` from `backend` to exercise the owner endpoints, customer widget and private preview with isolated shops and a mocked classifier. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'` in that PowerShell session.
+Run `npm run test:catalogue` from `backend` to exercise the owner endpoints, customer widget and private preview with isolated shops and a mocked classifier. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27018/shopreply_test'` in that PowerShell session.
 
 ### Multilingual replies in the private preview
 
@@ -208,7 +247,7 @@ Run `npm run test:catalogue` from `backend` to exercise the owner endpoints, cus
 4. Ask to book the same slot again. Fill in the fictional contact details, check the consent box, and click **Submit request**. Verify the preview says “Request sent. Your appointment isn’t confirmed yet.” In **Appointment requests**, verify there is exactly one **Pending** request. Ask about availability for that time again to verify that a Pending request still leaves the slot available.
 5. For a stale-slot check, use two tabs signed in as the same demo owner. Open a form for a second slot in both tabs. Submit from one tab and confirm that request in **Appointment requests**. Submit the form in the other tab and verify it shows a slot-unavailable error. Sign into a second fictional owner account and verify neither request appears there.
 
-Run `npm run test:assisted-appointments` from `backend` for the HTTP integration test. It uses a separate test database and a mocked Gemini classifier, including two concurrent submissions with the same idempotency key. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27017'` in that PowerShell session first.
+Run `npm run test:assisted-appointments` from `backend` for the HTTP integration test. It uses a separate test database and a mocked Gemini classifier, including two concurrent submissions with the same idempotency key. To use a local MongoDB instance, set `$env:SHOPREPLY_TEST_MONGODB_URI = 'mongodb://127.0.0.1:27018/shopreply_test'` in that PowerShell session first.
 
 ### Assisted human handoff in the private preview
 
@@ -325,7 +364,7 @@ After sending a new request in the public widget, use **Check appointment status
 
 The widget generates an independent 256-bit secret and keeps it with the retry key until submission succeeds. MongoDB stores a shop-bound hash. The link uses a URL fragment on `/appointment-status`. A lookup sends the credential in the JSON body, omits cookies and referrers, and reads the current request and reservation together. Keep request bodies out of logs. Existing links have no automatic expiry and remain usable if new submissions are disabled. Older requests and private preview submissions have no status link.
 
-From `backend`, run `node --test test/appointment-status.test.js test/assisted-appointments.test.js test/public-widget.test.js` with a test MongoDB connection. The public widget suite reads `MONGODB_URI`.
+From `backend`, run `node --test test/appointment-status.test.js test/assisted-appointments.test.js test/public-widget.test.js` with a test MongoDB connection. Set `SHOPREPLY_TEST_MONGODB_URI` for all three suites.
 
 ## Build and health check
 
@@ -363,16 +402,16 @@ Passwords are hashed, sessions are stored in MongoDB, and session cookies use `H
 
 ## Knowledge Base integration test
 
-With `MONGODB_URI` configured, run:
+With `SHOPREPLY_TEST_MONGODB_URI` configured, run:
 
 ```powershell
 cd D:\Projects\ShopReply\backend
 npm run test:knowledge
 ```
 
-The test creates two isolated owners and shops in a new database named `sr_kb_api_<timestamp>` on the configured MongoDB cluster. It tests separate private-preview haircut prices, signed-out access denial, sign-in persistence, cross-owner list/delete denial, and per-owner source deletion. It also verifies public KB publication defaults off, separate ₹299/₹499 published answers from signed-out widgets, FAQ precedence, draft edits staying private until republished, unpublishing and deletion removing answers, unrelated-question fallback, and cross-shop publish denial. The generated test database is intentionally left in place; it does not modify the app's existing `test` database or demo shops.
+The test creates two isolated owners and shops in a new database named `sr_kb_api_<timestamp>` on the dedicated test server. It tests separate private-preview haircut prices, signed-out access denial, sign-in persistence, cross-owner list/delete denial, and per-owner source deletion. It also verifies public KB publication defaults off, separate ₹299/₹499 published answers from signed-out widgets, FAQ precedence, draft edits staying private until republished, unpublishing and deletion removing answers, unrelated-question fallback, and cross-shop publish denial. The generated test database is intentionally left in place; it does not modify the app's existing `test` database or demo shops.
 
-The same test uploads selectable-text PDF fixtures for two isolated shops, publishes the ₹299/₹499 text, replaces one source with a ₹399 PDF, verifies its public answer remains ₹299 until republished, and verifies a failed replacement preserves a different unpublished draft and the published version. It also checks cross-shop replacement denial and same-source replacement. A separate route case sends a normal ReportLab-generated PDF with embedded selectable Unicode text through the authenticated raw-PDF HTTP upload route, verifies `Fringe trim` and `₹149` are extracted into a private draft, and checks that a scanned-only PDF gets the dedicated unsupported error.
+The same test uploads selectable-text PDF fixtures for two isolated shops, publishes the ₹299/₹499 text, replaces one source with a ₹399 PDF, verifies its public answer remains ₹299 until republished, and verifies a failed replacement preserves a different unpublished draft and the published version. It also checks cross-shop replacement denial and same-source replacement. A separate route case sends a normal ReportLab-generated PDF with embedded selectable Unicode text through the authenticated raw-PDF HTTP upload route, verifies `Fringe trim` and `₹149` are extracted into a private draft, and checks the error for a blank PDF. English scans are supported by the local OCR worker.
 
 PDF parser checks can run without MongoDB:
 
@@ -390,7 +429,7 @@ cd D:\Projects\ShopReply\backend
 npm run test:pdf-watch-route
 ```
 
-This test starts a temporary development server against a fresh `sr_pdf_watch_<timestamp>` database and uploads the representative selectable-text PDF through the HTTP route. It requires `MONGODB_URI` and does not use existing shops.
+This test starts a temporary development server against a fresh `sr_pdf_watch_<timestamp>` database and uploads the representative selectable-text PDF through the HTTP route. It requires `SHOPREPLY_TEST_MONGODB_URI` and does not use existing shops.
 
 ### PDF upload browser checklist
 
@@ -411,7 +450,7 @@ These tests use a mocked candidate selector and never call a real model. They co
 
 ## Public widget integration test
 
-With MongoDB available, run:
+With `SHOPREPLY_TEST_MONGODB_URI` configured, run:
 
 ```powershell
 cd D:\Projects\ShopReply\backend
@@ -480,6 +519,8 @@ after a reload. The widget must remain enabled.
 5. If no message arrives, check spam, Resend's email logs and the backend terminal. An HTTP 403 may mean a sender or recipient restriction. For other recipients use a verified sender as described below. Never share keys, raw links or your environment file.
 
 ### Configure Resend
+
+The dashboard checks key format, a single sender mailbox (optionally with a display name), a secret of at least 32 characters, and a dashboard origin without a path, query or credentials. Use HTTPS except on localhost or 127.0.0.1. These checks do not verify sender ownership, account permissions or deliverability. ShopReply allows `onboarding@resend.dev` only for local setup. [Resend limits test mail to your account address](https://resend.com/docs/api-reference/errors). For other recipients use your own verified sending domain. Keep real sending credentials out of test environments.
 
 1. Verify a sending domain in Resend, disable email link tracking and use a sending-only API key. Use a dedicated no-reply address on that domain.
 2. In `backend/.env` set `RESEND_API_KEY`, `SHOPREPLY_EMAIL_FROM` (sender address), and

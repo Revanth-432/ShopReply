@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import test from 'node:test'
@@ -11,8 +12,7 @@ const key = () => randomBytes(16).toString('hex')
 
 test('follow-ups in the widget and standard preview', async t => {
   const dbName = 'sr_memory_' + key()
-  const uri = process.env.SHOPREPLY_TEST_MONGODB_URI
-  assert.ok(uri, 'Set SHOPREPLY_TEST_MONGODB_URI to a test database')
+  const uri = testDatabaseUri()
   await connectDatabase(uri, { dbName })
   t.after(async () => {
     if (mongoose.connection.name === dbName) await mongoose.connection.dropDatabase()

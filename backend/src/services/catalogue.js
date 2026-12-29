@@ -30,9 +30,9 @@ export const SearchCatalogueArgs = z.object({
 // Verify common explicit numeric limits even when the classifier omits or misreads one.
 const budgetAmount = String.raw`(?:₹\s*|(?:INR|Rs\.?|rupees)\s*)?(\d[\d,]*(?:\.\d{1,2})?)(?!\d|[.,]\d)`
 const englishLimit = new RegExp(String.raw`(?:\b(under|below|less than or equal to|less than|up to|at most|within|maximum|max(?:imum)? budget of|budget of|budget is)\s+|(<=|<)\s*)${budgetAmount}`, 'giu')
-const localLimit = new RegExp(String.raw`${budgetAmount}\s*(?:rupees\s+|రూపాయల\s+)?(lopu\b|కంటే\s+తక్కువ|లోపు|వరకు|varaku\b)`, 'giu')
+const localLimit = new RegExp(String.raw`${budgetAmount}\s*(?:(?:rupees|rs|rupaye|रुपये|రూపాయల)\s+)?(lopu\b|కంటే\s+తక్కువ|లోపు|వరకు|varaku\b|se\s+kam\b|ke\s+andar\b|tak\b|से\s+कम|के\s+अंदर|तक)`, 'giu')
 const currencyBudget = new RegExp(String.raw`(?:₹\s*|(?:INR|Rs\.?)\s*)(\d[\d,]*(?:\.\d{1,2})?)\s+budget\b`, 'giu')
-const strictLimits = new Set(['under', 'below', 'less than', '<', 'lopu', 'కంటే తక్కువ', 'లోపు'])
+const strictLimits = new Set(['under', 'below', 'less than', '<', 'lopu', 'కంటే తక్కువ', 'లోపు', 'se kam', 'ke andar', 'से कम', 'के अंदर'])
 
 export function resolveCatalogueBudget(question, classifiedBudget) {
   const detected = []

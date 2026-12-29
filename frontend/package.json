@@ -4,10 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "dev:demo": "vite --host 127.0.0.1 --port 4174",
+    "dev": "vite --mode dashboard --port 5173 --strictPort",
+    "dev:demo": "vite --mode storefront --port 4174 --strictPort",
     "build": "vite build",
     "lint": "oxlint",
+    "test": "node --test \"test/*.test.js\"",
     "preview": "vite preview"
   },
   "dependencies": {

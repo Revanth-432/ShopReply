@@ -139,13 +139,13 @@ export default function Widget({ widgetId }) {
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || 'This chat is unavailable right now.')
       setShopName(payload.shopName)
-      const missing = payload.answer === 'I don’t have that information yet.'
+      const missing = payload.unanswered || payload.answer === 'I don’t have that information yet.'
       const canAsk = callbackEnabled && !conversation
       const fallback = canAsk
         ? `I couldn’t confirm that. Would you like to ask the team at ${payload.shopName}?`
         : `I couldn’t confirm that from ${payload.shopName}’s information. Try asking about a specific service or policy.`
       setMessages((current) => [...current, {
-        role: 'assistant', requestedService: payload.requestedService, catalogue: payload.catalogue, text: missing ? fallback : payload.answer,
+        role: 'assistant', requestedService: payload.requestedService, catalogue: payload.catalogue, text: missing && !payload.unanswered ? fallback : payload.answer,
         ...(missing && canAsk ? { handoffQuestion: payload.handoffQuestion || submitted } : {}),
       }])
     } catch (sendError) {
@@ -155,6 +155,21 @@ export default function Widget({ widgetId }) {
     } finally {
       setIsSending(false)
     }
+  }
+
+  function dismissContact() {
+    setCallbackConsent(false)
+    setEmail('')
+    setEmailConsent(false)
+    setCallbackName('')
+    setCallbackPhone('')
+    setCallbackMessage('')
+    setHandoffQuestion('')
+    setShowCallbackForm(false)
+    setHandoffMode(false)
+    setCallbackError('')
+    idempotencyKey.current = ''
+    handoffToken.current = ''
   }
 
   async function submitCallback(event) {
@@ -240,7 +255,7 @@ export default function Widget({ widgetId }) {
         {unavailable ? <div className="public-chat-state" role="status">{error || 'This chat is unavailable right now.'}</div> : <>
           <ChatMessages className="public-chat-messages" messages={messages} pending={isSending}>
             {isLoading && <p className="public-chat-state">Loading chat…</p>}
-            {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}>{message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <p>{message.text}</p>}{callbackEnabled && message.handoffQuestion && !conversation && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
+            {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}>{message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <p>{message.text}</p>}{callbackEnabled && message.handoffQuestion && !conversation && !showCallbackForm && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
             {isSending && <div className="public-message assistant"><p>Thinking…</p></div>}
           </ChatMessages>
           {callbackEnabled && <div className="public-callback-area">
@@ -254,7 +269,7 @@ export default function Widget({ widgetId }) {
                 question: { value: handoffQuestion, set: setHandoffQuestion }, message: { value: callbackMessage, set: setCallbackMessage },
                 consent: { value: callbackConsent, set: setCallbackConsent },
               }}
-              onCancel={() => { setEmail(''); setEmailConsent(false); setShowCallbackForm(false); setHandoffMode(false); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = '' }} />}
+              onCancel={dismissContact} />}
           </div>}
           {appointmentEnabled && <div className="public-callback-area">
             {statusLink && <AppointmentReceipt link={statusLink} />}
@@ -268,7 +283,7 @@ export default function Widget({ widgetId }) {
               timezone={shopTimezone} name={appointmentName} setName={setAppointmentName} phone={appointmentPhone} setPhone={setAppointmentPhone}
               consent={appointmentConsent} setConsent={setAppointmentConsent} error={appointmentError} busy={appointmentBusy}
               emailOption={{ ...appointmentEmail, set: setAppointmentEmail }}
-              onCancel={() => { setAppointmentEmail({ enabled: false, address: '' }); setShowAppointmentForm(false) }} onSubmit={submitAppointment}>
+              onCancel={() => { setAppointmentConsent(false); setAppointmentName(''); setAppointmentPhone(''); setAppointmentEmail({ enabled: false, address: '' }); setShowAppointmentForm(false) }} onSubmit={submitAppointment}>
               {appointmentAvailability ? <p>Service: {availabilityServiceName} · 30 minutes</p> : <label>Requested service<input maxLength={120} required value={appointmentService} onChange={(event) => setAppointmentService(event.target.value)} /></label>}
               <label>Preferred date<input type="date" required value={appointmentDate} onChange={(event) => { setAppointmentDate(event.target.value); setAppointmentSlot(''); setAppointmentTime('') }} /></label>
               {appointmentAvailability ? <label>Available time ({shopTimezone})<select required value={appointmentSlot} onChange={(event) => setAppointmentSlot(event.target.value)} disabled={!appointmentDate || slotsLoading}><option value="">{slotsLoading ? 'Loading times…' : availableSlots.length ? 'Choose a time' : 'No available times'}</option>{availableSlots.map((slot) => <option value={slot.slotStart} key={slot.slotStart}>{slot.time}</option>)}</select></label> : <label>Preferred time ({shopTimezone})<input type="time" required value={appointmentTime} onChange={(event) => setAppointmentTime(event.target.value)} /></label>}

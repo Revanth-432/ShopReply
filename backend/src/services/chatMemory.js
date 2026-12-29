@@ -12,9 +12,9 @@ const price = /^(?:how much(?: (?:is|for) (?:it|this|that|this one|that one)| do
 const details = /^(?:more|details|more details|tell me more(?: about (?:it|that|this))?|it|that|(?:tell me|more) about (?:it|that)|what (?:is|s) included|what does it include|what is it|describe it|show it again)$/
 const timeUnits = /\b(?:minutes?|mins?|hours?|hrs?|days?|weeks?)\b|\d\s*(?:min|h)\b/i
 const duration = /^(?:how long(?: (?:does|will) (?:it|that|this) (?:take|last))?|duration|how much time(?: does it take)?)$/
-const booking = /^(?:(?:can|could|may) (?:i|we) |i (?:want to|would like to|d like to) )?(?:book|schedule|reserve) (?:it|this|that|that one|this one)(?: for me)?$/
+const booking = /^(?:(?:can|could|may) (?:i|we) |i (?:want to|would like to|d like to) )?(?:book|schedule|reserve) (?:it|this|that|that one|this one)(?: for me)?(?: tomorrow)?$/
 const availability = /^(?:is (?:it|that|this) (?:available|in stock)|do (?:you|u) have it in stock)$/
-const budgetOnly = /^(?:anything |any |show me |ones |only |options |what |which ones )*(?:under|below|less than|up to|within|at most|max|budget) (?:rs |inr )?[\d ]+(?: rupees)?$/
+const budgetOnly = /^(?:is it |is that |anything |any |show me |ones |only |options |what |which ones )*(?:under|below|less than|up to|within|at most|max|budget) (?:rs |inr )?[\d ]+(?: rupees)?$/
 const choose = 'Which item do you mean? Tell me its name or pick a number from the list.'
 const noItem = 'Which product or service do you mean? You can ask to see the catalogue.'
 const withdrawn = 'That item is no longer in the customer catalogue. Ask for the latest list.'
@@ -67,7 +67,7 @@ function listContext(rows) {
 export async function answerWithMemory(options) {
   const { question, language } = mixedQuestion(options.question)
   const result = await answerTurn({ ...options, question })
-  return mixedReply(result, language)
+  return mixedReply(result, language, question)
 }
 
 async function answerTurn({ shop, scope, chatId, question, knowledge }) {
@@ -93,6 +93,16 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
     .replace(/^(?:and |what about |how about |please |can you |could you |pls )+/, '')
     .replace(/ (?:please|pls|plz)$/, '')
   const ids = memory?.items || []
+  if (scope.startsWith('widget:') && shop.appointmentRequestsEnabled && /^can i book an appointment(?: tomorrow)?$/.test(text)) {
+    return finish({
+      answer: 'Choose “Request an appointment” to select a date and time. The shop will need to confirm your request.',
+      appointmentPrompt: true,
+    })
+  }
+  if (text === 'what was the previous service' && memory?.selected) {
+    const [item] = await customerItems(shop._id, 'service', [memory.selected])
+    return item ? list([item], 'Previous service') : finish({ answer: withdrawn })
+  }
   const policy = policyFollowUp(memory?.topic, text)
   if (policy) {
     const answer = await knowledge(policy)
@@ -137,7 +147,9 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
     }
     if (budget) {
       const cap = Math.round(budget.amount * 100)
-      const matches = live.filter(item => budget.comparison === 'under' ? item.pricePaise < cap : item.pricePaise <= cap)
+      const candidates = /^is (?:it|that) /.test(text) && memory.selected
+        ? live.filter(item => String(item._id) === String(memory.selected)) : live
+      const matches = candidates.filter(item => budget.comparison === 'under' ? item.pricePaise < cap : item.pricePaise <= cap)
       return matches.length ? list(matches, 'Within your budget') : finish({ answer: 'None of those items fit that budget.' }, memory)
     }
     if (index !== null && !ids[index]) return finish({ answer: 'Please choose a number from 1 to ' + ids.length + ' or give the item name.' }, memory)
@@ -149,7 +161,7 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
     if (book || checkAvailability) {
       const canRequest = item.type === 'service' && shop.appointmentRequestsEnabled &&
         (!shop.availabilityEnabled || shop.availabilityServiceName === item.name)
-      if (book && canRequest) {
+      if (book && canRequest && scope.startsWith('widget:')) {
         return finish({
           answer: 'To request ' + item.name + ', choose “Request an appointment” below. The shop will need to confirm it.',
           requestedService: item.name,
@@ -179,6 +191,6 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
   const smallTalk = /^(?:thanks|thank you|thanks a lot|ok|okay|great|cool|thank you so much)$/.test(text)
   if (smallTalk) return finish({ answer: answer || 'You’re welcome!' }, memory)
   const subject = !topic && answer && answer !== noKnowledgeAnswer && namedSubject(text, answer)
-  const next = topic && answer && answer !== noKnowledgeAnswer ? { topic } : subject ? { subject } : null
+  const next = topic && answer && answer !== noKnowledgeAnswer ? { topic, selected: memory?.selected } : subject ? { subject } : null
   return finish({ answer: answer || noKnowledgeAnswer }, next)
 }

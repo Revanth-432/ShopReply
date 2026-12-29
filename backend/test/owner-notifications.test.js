@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { test } from 'node:test'
@@ -11,8 +12,7 @@ const token = () => randomBytes(32).toString('hex')
 
 test('one private notification per request, owner-only read receipts and persistent counts', async t => {
   const dbName = 'sr_notifications_' + randomUUID().replaceAll('-', '')
-  assert.ok(process.env.SHOPREPLY_TEST_MONGODB_URI)
-  await connectDatabase(process.env.SHOPREPLY_TEST_MONGODB_URI, { dbName })
+  await connectDatabase(testDatabaseUri(), { dbName })
   t.after(async () => {
     try {
       if (mongoose.connection.name === dbName) await mongoose.connection.dropDatabase()

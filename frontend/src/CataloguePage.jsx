@@ -1,3 +1,4 @@
+import { ownerFetch as fetch } from './ownerFetch.js'
 import { useEffect, useState } from 'react'
 
 const emptyItem = { name: '', type: 'product', description: '', price: '', customerVisible: false }
@@ -68,6 +69,23 @@ export default function CataloguePage({ csrfToken }) {
     if (saved) resetDraft()
   }
 
+  async function remove(item) {
+    if (busy || !window.confirm('Delete ' + item.name + ' from this catalogue? This cannot be undone.')) return
+    setBusy(true)
+    setNotice('')
+    setError('')
+    try {
+      await catalogueRequest('/' + item.id, { method: 'DELETE', headers: { 'X-CSRF-Token': csrfToken } })
+      if (editingId === item.id) resetDraft()
+      setItems(current => current.filter(row => row.id !== item.id))
+      setNotice('Item deleted.')
+    } catch (error) {
+      setError(error.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function edit({ id, name, type, description, pricePaise }) {
     setEditingId(id)
     setDraft({ name, type, description, price: String(pricePaise / 100) })
@@ -78,7 +96,7 @@ export default function CataloguePage({ csrfToken }) {
 
   return (
     <section className="setup-panel catalogue-panel" aria-labelledby="catalogue-title">
-      <div className="section-heading"><div><h2 id="catalogue-title">{editingId ? 'Edit catalogue item' : 'Add catalogue item'}</h2><p>Customers can ask for your catalogue or look up an item by name. Changes to visible items go live when you save.</p></div></div>
+      <div className="section-heading"><div><h2 id="catalogue-title">{editingId ? 'Edit catalogue item' : 'Add catalogue item'}</h2><p>Drafts are hidden. Private agent only makes an item available in the opt-in preview. Customer chat also shows it to visitors. Changes to visible items go live when you save.</p></div></div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       <form className="knowledge-form catalogue-form" onSubmit={submit}>
         <label>Name<input id="catalogue-name" required maxLength={120} value={draft.name} onChange={(event) => change('name', event.target.value)} disabled={busy} /></label>
@@ -99,6 +117,7 @@ export default function CataloguePage({ csrfToken }) {
             <p>{item.description}</p>
             <div className="knowledge-source-actions">
               <button className="lead-conversation-link" type="button" onClick={() => edit(item)} disabled={busy}>Edit</button>
+              <button className="lead-conversation-link" type="button" onClick={() => remove(item)} disabled={busy}>Delete</button>
               <label className="item-visibility">Visibility
                 <select aria-label={'Visibility for ' + item.name} disabled={busy}
                   value={item.customerVisible ? 'customers' : item.published ? 'agent' : 'draft'}

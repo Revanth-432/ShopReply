@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import test from 'node:test'
@@ -9,8 +10,7 @@ import { noKnowledgeAnswer } from '../src/services/knowledgeSearch.js'
 const key = () => randomBytes(16).toString('hex')
 
 test('owner reply, CSRF recovery, private draft, publication and withdrawal', async t => {
-  const uri = process.env.SHOPREPLY_TEST_MONGODB_URI
-  assert.ok(uri, 'Set SHOPREPLY_TEST_MONGODB_URI to an isolated test instance')
+  const uri = testDatabaseUri()
   const dbName = 'sr_reply_' + key()
   await connectDatabase(uri, { dbName })
   t.after(async () => {

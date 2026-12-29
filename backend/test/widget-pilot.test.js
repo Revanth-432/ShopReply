@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
 import { test } from 'node:test'
@@ -8,8 +9,7 @@ import Shop from '../src/models/Shop.js'
 import { noKnowledgeAnswer } from '../src/services/knowledgeSearch.js'
 
 test('install-test pilot selects only published passages for one fictional widget', async t => {
-  const uri = process.env.SHOPREPLY_TEST_MONGODB_URI
-  assert.ok(uri, 'Set SHOPREPLY_TEST_MONGODB_URI to an isolated test instance')
+  const uri = testDatabaseUri()
   const dbName = 'sr_pilot_' + randomBytes(12).toString('hex')
   await connectDatabase(uri, { dbName })
   t.after(async () => {

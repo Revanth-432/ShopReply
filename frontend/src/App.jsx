@@ -1,3 +1,4 @@
+import { ownerFetch as fetch, setOwnerEmail } from './ownerFetch.js'
 import { useChatMemory } from './useChatMemory.js'
 import { CatalogueResults, ChatMessages } from './ChatMessages.jsx'
 import { useEffect, useRef, useState } from 'react'
@@ -19,6 +20,8 @@ const defaultWeeklyHours = (saved = []) => Array.from({ length: 7 }, (_, dayOfWe
 })
 const halfHourTimes = Array.from({ length: 48 }, (_, index) => `${String(Math.floor(index / 2)).padStart(2, '0')}:${index % 2 ? '30' : '00'}`)
 const privatePreviewReceipts = {
+  hi: { appointment: 'अनुरोध भेज दिया गया है। अपॉइंटमेंट की पुष्टि अभी बाकी है।', handoff: 'आपका अनुरोध दुकान को भेज दिया गया है।' },
+  'hi-Latn': { appointment: 'Request bhej di hai. Appointment abhi confirm nahi hui hai.', handoff: 'Aapki request dukaan ko bhej di hai.' },
   en: { appointment: 'Request sent. Your appointment isn’t confirmed yet.', handoff: 'Your request was sent to the shop.' },
   te: { appointment: 'అభ్యర్థన పంపాం. మీ అపాయింట్‌మెంట్ ఇంకా నిర్ధారణ కాలేదు.', handoff: 'మీ అభ్యర్థనను దుకాణానికి పంపాం.' },
   'te-Latn': { appointment: 'Request pampinchamu. Mee appointment inka confirm kaaledu.', handoff: 'Mee request ni shop ki pampinchamu.' },
@@ -254,6 +257,7 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
   }
 
   async function deleteSource(sourceId) {
+    if (!window.confirm('Delete this source, including any published text and draft edits? This cannot be undone.')) return
     setDeletingId(sourceId)
     setMessage('')
     setError('')
@@ -420,6 +424,10 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
             {source.fromReply && (!source.published || !matchesPublication(source)) && <p className="widget-note">Remove personal details and check that this answer applies to everyone before publishing.</p>}
             {source.published && !matchesPublication(source) && <details className="knowledge-preview"><summary>Currently published text</summary>{source.fromReply && <strong>{source.publishedQuestion}</strong>}<p>{source.publishedContent}</p></details>}
             <div className="knowledge-source-actions">
+              {source.published && !matchesPublication(source) && (
+                <button className="source-delete" type="button" onClick={() => setSourcePublished(source, false)}
+                  disabled={Boolean(deletingId || updatingId || editingSourceId === source.id)}>Unpublish</button>
+              )}
               <button className="source-delete" type="button" onClick={() => source.published && matchesPublication(source) ? setSourcePublished(source, false) : setSourcePublished(source, true)} disabled={Boolean(deletingId || updatingId || editingSourceId === source.id)}>{updatingId === source.id ? 'Saving…' : source.published ? (matchesPublication(source) ? 'Unpublish' : 'Publish edits') : 'Publish for widget'}</button>
               <button className="source-delete" type="button" onClick={() => editingSourceId === source.id ? setEditingSourceId('') : startEditing(source)} disabled={Boolean(deletingId || updatingId)}>{editingSourceId === source.id ? 'Cancel edit' : 'Edit source'}</button>
               {!source.fromReply && <label className={`source-delete replace-pdf-label${updatingId ? ' disabled' : ''}`}>{updatingId === source.id ? 'Replacing…' : 'Replace PDF'}<input className="source-file-input" type="file" accept=".pdf,application/pdf" disabled={Boolean(deletingId || updatingId)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) replacePdf(source, file) }} /></label>}
@@ -453,7 +461,9 @@ function EmbedWidgetPage({ csrfToken }) {
   const [selectedFaqIndexes, setSelectedFaqIndexes] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState('')
+  const copyTimer = useRef()
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
@@ -543,8 +553,9 @@ function EmbedWidgetPage({ csrfToken }) {
   async function copySnippet(value) {
     try {
       await navigator.clipboard.writeText(value)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      window.clearTimeout(copyTimer.current)
+      setCopied(value)
+      copyTimer.current = window.setTimeout(() => setCopied(''), 1800)
     } catch {
       setError('Could not copy the snippet. Select and copy it from the box below.')
     }
@@ -603,12 +614,12 @@ function EmbedWidgetPage({ csrfToken }) {
           <div className="form-footer"><span className="save-feedback visible">{enabled ? 'Public widget' : 'Widget disabled'}</span><button className="save-button" type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : 'Save widget settings'} <span>→</span></button></div>
         </form>
         <div className="widget-snippet-section">
-          <div className="knowledge-list-heading"><h3>Install script</h3><button type="button" className="source-delete" onClick={() => copySnippet(installScript)} disabled={!installScript}>{copied ? 'Copied' : 'Copy install script'}</button></div>
+          <div className="knowledge-list-heading"><h3>Install script</h3><button type="button" className="source-delete" onClick={() => copySnippet(installScript)} disabled={!installScript}>{copied === installScript ? 'Copied' : 'Copy install script'}</button></div>
           <textarea className="widget-snippet" value={installScript} readOnly aria-label="Website install script" rows={2} />
           <p className="widget-note">Add this line where you want the chat launcher on your website. It loads the chat iframe from this ShopReply origin.</p>
         </div>
         <div className="widget-snippet-section">
-          <div className="knowledge-list-heading"><h3>Iframe snippet (fallback)</h3><button type="button" className="source-delete" onClick={() => copySnippet(snippet)} disabled={!snippet}>{copied ? 'Copied' : 'Copy iframe snippet'}</button></div>
+          <div className="knowledge-list-heading"><h3>Iframe snippet (fallback)</h3><button type="button" className="source-delete" onClick={() => copySnippet(snippet)} disabled={!snippet}>{copied === snippet ? 'Copied' : 'Copy iframe snippet'}</button></div>
           <textarea className="widget-snippet" value={snippet} readOnly aria-label="Iframe embed snippet" rows={3} />
           <p className="widget-note">This local demo uses the current ShopReply origin. Only the public widget page allows framing.</p>
         </div>
@@ -680,7 +691,7 @@ function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
   </section>
 }
 
-function OwnerConversationPage({ conversationId, csrfToken, refreshCsrf, onBack, onReview }) {
+function OwnerConversationPage({ conversationId, csrfToken, onBack, onReview }) {
   const [messages, setMessages] = useState([])
   const [text, setText] = useState('')
   const [loading, setLoading] = useState(true)
@@ -745,13 +756,7 @@ function OwnerConversationPage({ conversationId, csrfToken, refreshCsrf, onBack,
         })
         return { response, payload: await response.json().catch(() => ({})) }
       }
-      let { response, payload } = await sendOnce(csrfToken)
-      if (response.status === 403 && payload.code === 'CSRF_INVALID') {
-        const retry = await sendOnce(await refreshCsrf())
-        response = retry.response
-        payload = retry.payload
-      }
-      if (response.status === 401) throw new Error('Sign in again in another tab, then retry. Your reply is still here.')
+      const { response, payload } = await sendOnce(csrfToken)
       if (!response.ok) throw new Error(payload.error || 'Could not send the reply.')
       setMessages(payload.conversation?.messages || [])
       setDraftId(payload.draftId || '')
@@ -876,8 +881,38 @@ function AppointmentRequestsPage({ csrfToken, recordId }) {
   </section>
 }
 
+function ShopWarnings({ savedFaqs }) {
+  const [warnings, setWarnings] = useState([])
+  useEffect(() => {
+    const controller = new AbortController()
+    async function check() {
+      try {
+        const response = await fetch('/api/shop/warnings', { signal: controller.signal })
+        if (!response.ok) throw new Error()
+        const data = await response.json()
+        if (!controller.signal.aborted) setWarnings(data.warnings)
+      } catch {
+        if (!controller.signal.aborted) setWarnings(['Could not check saved information. Refresh to try again.'])
+      }
+    }
+    check()
+    return () => controller.abort()
+  }, [savedFaqs])
+  if (!warnings.length) return null
+  return <aside className="api-alert" aria-live="polite">
+    <strong>Review saved shop information</strong>
+    <ul>{warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
+  </aside>
+}
+
 function App() {
   const [user, setUser] = useState(null)
+  useEffect(() => {
+    setOwnerEmail(user?.email)
+    const updateToken = event => setCsrfToken(event.detail)
+    window.addEventListener('shopreply-token', updateToken)
+    return () => window.removeEventListener('shopreply-token', updateToken)
+  }, [user])
   const [authChecked, setAuthChecked] = useState(false)
   const [csrfToken, setCsrfToken] = useState('')
   const [authError, setAuthError] = useState('')
@@ -1011,18 +1046,19 @@ function App() {
 
   async function signOut() {
     previewRequest.current?.abort()
-    let signOutError = ''
+    setAuthError('')
     try {
       const response = await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
     } catch (error) {
-      signOutError = `Could not confirm sign out: ${error.message}`
+      setAuthError(`Could not confirm sign out. Please try again. ${error.message}`)
+      return
     }
     setUser(null)
     setActivePage('dashboard')
     setActiveConversationId('')
-    setAuthError(signOutError)
+    setAuthError('')
     setDraftName('')
     setDraftFaqs(emptyFaqs())
     setSavedName('')
@@ -1228,9 +1264,11 @@ function App() {
             </div>}
           </section>
 
+          {authError && <div className="api-alert" role="alert">{authError}</div>}
           {activePage === 'dashboard' && (loadError || saveError) && <div className="api-alert" role="alert">{[loadError, saveError].filter(Boolean).join(' ')}</div>}
+          {activePage === 'dashboard' && !isLoading && !loadError && <ShopWarnings savedFaqs={savedFaqs} />}
 
-          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage refreshCsrf={refreshCsrf} onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : activePage === 'dashboard' ? (
+          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : activePage === 'dashboard' ? (
             <section className="setup-panel" id="setup" aria-labelledby="setup-title">
               <div className="section-heading shop-identity">
                 <span className="brand-mark" aria-hidden="true"><Icon name="shop" size={25} /></span>
@@ -1314,7 +1352,7 @@ function App() {
             </section>
           )}
 
-          <footer className="page-footer"><span>© 2025 ShopReply</span><div><a href="#setup">Help center</a><a href="#setup">Privacy</a><a href="#setup">Terms</a></div></footer>
+          <footer className="page-footer"><span>© 2025 ShopReply</span></footer>
         </div>
       </main>
     </div>

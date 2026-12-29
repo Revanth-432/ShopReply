@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID, randomBytes } from 'node:crypto'
 import { test } from 'node:test'
@@ -11,8 +12,7 @@ const token = () => randomBytes(32).toString('hex')
 
 test('only verified shops get one generic alert on new handoffs, including concurrent retries', async t => {
   const dbName = 'sr_alerts_' + randomUUID().replaceAll('-', '')
-  assert.ok(process.env.SHOPREPLY_TEST_MONGODB_URI)
-  await connectDatabase(process.env.SHOPREPLY_TEST_MONGODB_URI, { dbName })
+  await connectDatabase(testDatabaseUri(), { dbName })
   const inbox = []
   let reject = false
   let attempts = 0

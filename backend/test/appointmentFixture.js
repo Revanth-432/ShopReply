@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { after, before } from 'node:test'
@@ -15,7 +16,7 @@ const secret = () => randomBytes(32).toString('hex')
 const lookup = (widgetId, token) => request(app).post('/api/public/appointment-status').send({ widgetId, token })
 
 before(async () => {
-  await connectDatabase(process.env.SHOPREPLY_TEST_MONGODB_URI || process.env.MONGODB_URI, { dbName: databaseName })
+  await connectDatabase(testDatabaseUri(), { dbName: databaseName })
 })
 
 after(async () => {

@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
@@ -18,7 +19,7 @@ async function owner() {
 
 test('Insights shows only the signed-in shop’s totals and five most repeated open questions', async t => {
   const dbName = 'sr_insights_' + randomUUID().replaceAll('-', '')
-  await connectDatabase(process.env.SHOPREPLY_TEST_MONGODB_URI || process.env.MONGODB_URI, { dbName })
+  await connectDatabase(testDatabaseUri(), { dbName })
   t.after(async () => {
     try {
       if (mongoose.connection.name === dbName) await mongoose.connection.dropDatabase()

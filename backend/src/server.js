@@ -16,13 +16,14 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import CatalogueItem from './models/CatalogueItem.js'
 import KnowledgeGap from './models/KnowledgeGap.js'
 import Shop from './models/Shop.js'
+import { shopWarnings } from './services/shopWarnings.js'
 import User from './models/User.js'
 import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadEdit } from './services/leadAgent.js'
 import { answerWithMemory } from './services/chatMemory.js'
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
-import { answerFromPublishedFaqs, answerFromPublishedShop, answerFromShop, findPublishedKnowledgeAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
+import { answerFromPublishedShop, answerFromShop, publishedTextAnswer } from './services/knowledgeSearch.js'
 import { createOwnerAgent, runOwnerAgentWithFallback } from './services/ownerAgent.js'
 import { createWidgetPilot, pilotReason } from './services/widgetPilot.js'
 import { extractPdf, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
@@ -51,7 +52,15 @@ const pdfRawBodyErrors = new WeakSet()
 const pdfRawBodyParser = express.raw({ type: () => true, limit: 10 * 1024 * 1024 })
 
 if (secureCookie) app.set('trust proxy', 1)
-app.use(express.json({ limit: '32kb' }))
+// A 20,000-character Unicode draft can exceed 32 KiB. Parse only these
+// two bodies with the larger bound, after checking the owner and CSRF.
+const draftJson = express.json({ limit: '132kb' })
+const standardJson = express.json({ limit: '32kb' })
+app.use((req, res, next) => {
+  const draft = (req.method === 'POST' && /^\/api\/knowledge-sources\/?$/i.test(req.path)) ||
+    (req.method === 'PATCH' && /^\/api\/knowledge-sources\/[^/]+\/?$/i.test(req.path))
+  return draft ? next() : standardJson(req, res, next)
+})
 
 class FailoverSessionStore extends session.Store {
   constructor() {
@@ -61,7 +70,7 @@ class FailoverSessionStore extends session.Store {
 
   setPersistentStore(store) {
     this.activeStore = store
-    store.on('error', (error) => console.error('MongoDB session store error:', error.message))
+    store.on('error', (error) => console.error('MongoDB session store error.'))
   }
 
   get(sid, callback) { this.activeStore.get(sid, callback) }
@@ -332,7 +341,7 @@ export function ownerAgentRequestDisposition(body, config) {
   return 'configured'
 }
 
-function reportOwnerAgentDiagnostic(res, requestId, outcome, config) {
+function reportOwnerAgentDiagnostic(res, requestId, outcome, config, trace) {
   if (process.env.NODE_ENV === 'production') return
   res.setHeader('X-ShopReply-Agent-Outcome', outcome)
   console.info(`[shopreply.agent_preview] ${JSON.stringify({
@@ -340,7 +349,16 @@ function reportOwnerAgentDiagnostic(res, requestId, outcome, config) {
     outcome,
     enabled: config.enabled,
     apiKeyConfigured: config.apiKeyConfigured,
-    modelName: config.modelName,
+    durationMs: Date.now() - trace.start,
+    path: trace.path,
+    attempts: trace.attempts || 0,
+    providerStatus: trace.providerStatus,
+    timeout: Boolean(trace.timeout),
+    failureStage: outcome === 'agent_failure' ? trace.stage : undefined,
+    fallbackReason: outcome === 'agent_failure'
+      ? trace.timeout ? 'timeout' : trace.stage === 'validation' ? 'invalid_output'
+        : trace.stage.endsWith('_tool') ? 'tool_error' : 'provider_error'
+      : outcome !== 'used' ? outcome : undefined,
     envFileEnabled: config.envFileEnabled,
     envFileApiKeyConfigured: config.envFileApiKeyConfigured,
     enablementDiffersFromEnvFile: config.enablementDiffersFromEnvFile,
@@ -577,7 +595,7 @@ app.post('/api/auth/register', loginLimiter, requireCsrf, requireDatabase, async
     res.status(201).json({ user: { email: user.email } })
   } catch (error) {
     if (error?.code === 11000) return res.status(409).json({ error: 'An account with that email already exists.' })
-    console.error('Could not create owner account:', error.message)
+    console.error('Could not create owner account.')
     res.status(503).json({ error: 'Could not create your account. Please try again.' })
   }
 })
@@ -592,7 +610,7 @@ app.post('/api/auth/login', loginLimiter, requireCsrf, requireDatabase, async (r
     await setSessionOwner(req, user)
     res.json({ user: { email: user.email } })
   } catch (error) {
-    console.error('Could not sign in owner:', error.message)
+    console.error('Could not sign in owner.')
     res.status(503).json({ error: 'Could not sign in right now. Please try again.' })
   }
 })
@@ -606,12 +624,24 @@ app.post('/api/auth/logout', requireCsrf, requireOwner, (req, res, next) => {
   })
 })
 
+app.get('/api/shop/warnings', requireOwner, requireDatabase, async (req, res) => {
+  try {
+    const shop = await Shop.findOne({ ownerId: req.session.ownerId })
+      .select('faqs publishedFaqKeys knowledgeSources availabilityEnabled weeklyWorkingHours').lean()
+    if (!shop) return res.json({ warnings: [] })
+    const items = await CatalogueItem.find({ shopId: shop._id, published: true }).select('name pricePaise').lean()
+    res.set('Cache-Control', 'no-store').json({ warnings: shopWarnings(shop, publishedKnowledge(shop), items) })
+  } catch {
+    res.status(503).json({ error: 'Could not check published shop information.' })
+  }
+})
+
 app.get('/api/shop', requireOwner, requireDatabase, async (req, res) => {
   try {
     const shop = await getOrCreateOwnerShop(req.session.ownerId)
     res.json({ shop: serializeShop(shop) })
   } catch (error) {
-    console.error('Could not load owner shop:', error.message)
+    console.error('Could not load owner shop.')
     res.status(503).json({ error: 'Could not load shop data from MongoDB. Check the database connection and try again.' })
   }
 })
@@ -624,7 +654,7 @@ app.put('/api/shop', requireOwner, requireCsrf, requireDatabase, async (req, res
     const shop = await Shop.findOneAndUpdate({ ownerId: req.session.ownerId }, { $set: validation.value }, { returnDocument: 'after', runValidators: true })
     res.json({ shop: serializeShop(shop) })
   } catch (error) {
-    console.error('Could not save owner shop:', error.message)
+    console.error('Could not save owner shop.')
     res.status(503).json({ error: 'Could not save shop data to MongoDB. Check the database connection and try again.' })
   }
 })
@@ -669,6 +699,18 @@ async function updateCatalogueItem(req, res, changes) {
     return res.status(503).json({ error: 'Could not update the catalogue item. Please try again.' })
   }
 }
+
+app.delete('/api/catalogue/:itemId', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+  if (!mongoose.isObjectIdOrHexString(req.params.itemId)) return res.status(404).json({ error: 'Catalogue item not found.' })
+  try {
+    const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    const result = await CatalogueItem.deleteOne({ _id: req.params.itemId, shopId: shop._id })
+    if (!result.deletedCount) return res.status(404).json({ error: 'Catalogue item not found.' })
+    return res.status(204).end()
+  } catch {
+    return res.status(503).json({ error: 'Could not delete the catalogue item. Please try again.' })
+  }
+})
 
 app.patch('/api/catalogue/:itemId', requireOwner, requireCsrf, requireDatabase, (req, res) => {
   if (!mongoose.isObjectIdOrHexString(req.params.itemId)) return res.status(404).json({ error: 'Catalogue item not found.' })
@@ -736,7 +778,7 @@ app.get('/api/widget', requireOwner, requireDatabase, async (req, res) => {
     const shop = await getOwnerWidgetShop(req.session.ownerId)
     res.json({ widget: serializeOwnerWidget(shop) })
   } catch (error) {
-    console.error('Could not load owner widget settings:', error.message)
+    console.error('Could not load owner widget settings.')
     res.status(503).json({ error: 'Could not load widget settings. Please try again.' })
   }
 })
@@ -780,7 +822,7 @@ app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, r
     )
     res.json({ widget: serializeOwnerWidget(shop) })
   } catch (error) {
-    console.error('Could not save owner widget settings:', error.message)
+    console.error('Could not save owner widget settings.')
     res.status(503).json({ error: 'Could not save widget settings. Please try again.' })
   }
 })
@@ -1192,12 +1234,12 @@ app.get('/api/knowledge-sources', requireOwner, requireDatabase, async (req, res
     const shop = await Shop.findOne({ _id: ownerShop._id, ownerId: req.session.ownerId }).select('knowledgeSources')
     res.json({ sources: shop.knowledgeSources.map(serializeKnowledgeSource) })
   } catch (error) {
-    console.error('Could not load owner knowledge sources:', error.message)
+    console.error('Could not load owner knowledge sources.')
     res.status(503).json({ error: 'Could not load your knowledge sources. Please try again.' })
   }
 })
 
-app.post('/api/knowledge-sources', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+app.post('/api/knowledge-sources', requireOwner, requireCsrf, requireDatabase, draftJson, async (req, res) => {
   const validation = validateKnowledgeSource(req.body)
   if (validation.error) return res.status(400).json({ error: validation.error })
   try {
@@ -1210,7 +1252,7 @@ app.post('/api/knowledge-sources', requireOwner, requireCsrf, requireDatabase, a
     if (!shop) return res.status(404).json({ error: 'Your shop could not be found.' })
     res.status(201).json({ source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
   } catch (error) {
-    console.error('Could not save owner knowledge source:', error.message)
+    console.error('Could not save owner knowledge source.')
     res.status(503).json({ error: 'Could not save your knowledge source. Please try again.' })
   }
 })
@@ -1236,7 +1278,7 @@ app.post('/api/knowledge-sources/upload-pdf', requireOwner, requireCsrf, require
     if (!shop) return res.status(404).json({ error: 'Your shop could not be found.' })
     res.status(201).json({ extraction: pdf.extraction, source: serializeKnowledgeSource(shop.knowledgeSources.at(-1)) })
   } catch (error) {
-    console.error('Could not save extracted Knowledge Base PDF text:', error.message)
+    console.error('Could not save extracted Knowledge Base PDF text.')
     res.status(503).json({ error: 'Could not save the extracted PDF text. Please try again.' })
   }
 })
@@ -1250,7 +1292,7 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
       knowledgeSources: { $elemMatch: { _id: req.params.sourceId, fromReply: { $ne: true } } } })
     if (!ownsSource) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
   } catch (error) {
-    console.error('Could not verify Knowledge Base PDF replacement ownership:', error.message)
+    console.error('Could not verify Knowledge Base PDF replacement ownership.')
     return res.status(503).json({ error: 'Could not replace the source right now. Please try again.' })
   }
   const fileName = pdfUploadName(req.get('X-File-Name'))
@@ -1271,12 +1313,12 @@ app.put('/api/knowledge-sources/:sourceId/replace-pdf', requireOwner, requireCsr
     if (!source) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
     res.json({ extraction: pdf.extraction, source: serializeKnowledgeSource(source) })
   } catch (error) {
-    console.error('Could not replace Knowledge Base PDF text:', error.message)
+    console.error('Could not replace Knowledge Base PDF text.')
     res.status(503).json({ error: 'Could not save the replacement PDF text. Your saved source was not changed.' })
   }
 })
 
-app.patch('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+app.patch('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requireDatabase, draftJson, async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.sourceId)) return res.status(404).json({ error: 'Knowledge source not found.' })
   try {
     const ownerShop = await getOrCreateOwnerShop(req.session.ownerId)
@@ -1293,7 +1335,7 @@ app.patch('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, require
     if (!source) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
     res.json({ source: serializeKnowledgeSource(source) })
   } catch (error) {
-    console.error('Could not update owner knowledge source:', error.message)
+    console.error('Could not update owner knowledge source.')
     res.status(503).json({ error: 'Could not update your knowledge source. Please try again.' })
   }
 })
@@ -1324,7 +1366,7 @@ app.patch('/api/knowledge-sources/:sourceId/publication', requireOwner, requireC
     if (!source) return res.status(409).json({ error: 'This source changed while you were publishing it. Refresh and try again.' })
     res.json({ source: serializeKnowledgeSource(source) })
   } catch (error) {
-    console.error('Could not change owner knowledge source publication:', error.message)
+    console.error('Could not change owner knowledge source publication.')
     res.status(503).json({ error: 'Could not update source publication. Please try again.' })
   }
 })
@@ -1341,7 +1383,7 @@ app.delete('/api/knowledge-sources/:sourceId', requireOwner, requireCsrf, requir
     if (!shop) return res.status(404).json({ error: 'Knowledge source not found in your shop.' })
     res.json({ deleted: true, sourceId: req.params.sourceId })
   } catch (error) {
-    console.error('Could not delete owner knowledge source:', error.message)
+    console.error('Could not delete owner knowledge source.')
     res.status(503).json({ error: 'Could not delete your knowledge source. Please try again.' })
   }
 })
@@ -1364,13 +1406,11 @@ function publishedKnowledge(shop) {
 
 export function readPublishedShopKnowledge(shop, query) {
   const { faqs, sources } = publishedKnowledge(shop)
-  const faqAnswer = answerFromPublishedFaqs(query, faqs)
-  if (faqAnswer !== noKnowledgeAnswer) return { found: true, answer: faqAnswer }
-  const sourceAnswer = findPublishedKnowledgeAnswer(query, sources)
+  const sourceAnswer = publishedTextAnswer(query, faqs, sources)
   return sourceAnswer ? { found: true, answer: sourceAnswer } : { found: false, answer: null }
 }
 
-function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs) {
+function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs, trace) {
   const configuredService = shop.availabilityServiceName?.trim() || ''
   const validTimezone = isValidTimeZone(shop.timezone) ? shop.timezone : ''
   const agentTimezone = validTimezone || 'UTC'
@@ -1382,7 +1422,7 @@ function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs) {
       maxOutputTokens: 256,
       maxRetries: 0,
     }),
-    timezone: agentTimezone,
+    trace, timezone: agentTimezone,
     serviceName: configuredService,
     timeoutMs,
     searchKnowledge: async (query) => readPublishedShopKnowledge(shop, query),
@@ -1399,17 +1439,19 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
   try {
     const shop = await getOrCreateOwnerShop(req.session.ownerId)
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Diagnostic-Id', diagnosticId)
+    const trace = { start: Date.now(), path: 'standard', stage: 'initialization' }
     const agentRequested = req.body?.agentMode === true
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Agent-Request', agentRequested ? 'requested' : 'standard')
     const config = agentRequested ? readOwnerAgentConfiguration() : null
     const outcome = agentRequested ? ownerAgentRequestDisposition(req.body, config) : null
+    const standardPreview = () => answerWithMemory({
+      shop, scope: 'preview:' + req.sessionID, chatId: req.body.chatId, question,
+      knowledge: query => answerFromShop(query, shop, undefined, diagnosticId),
+    })
     if (!agentRequested || outcome === 'disabled' || outcome === 'missing_api_key') {
-      const result = await answerWithMemory({
-        shop, scope: 'preview:' + req.sessionID, chatId: req.body.chatId, question,
-        knowledge: query => answerFromShop(query, shop, undefined, diagnosticId),
-      })
+      const result = await standardPreview()
       if (!agentRequested) return res.json(result)
-      reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config)
+      reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config, trace)
       return res.json({
         ...result, agentStatus: outcome,
         agentMessage: outcome === 'disabled'
@@ -1418,10 +1460,10 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
       })
     }
     const result = await runOwnerAgentWithFallback(
-      { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs).invoke(question) },
-      () => answerFromShop(question, shop, undefined, diagnosticId),
+      { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs, trace).invoke(question) },
+      async () => (await standardPreview()).answer,
     )
-    reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config)
+    reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config, trace)
     if (result.agentStatus !== 'used') {
       result.agentStatus = 'agent_failure'
       result.agentMessage = 'The agent call failed; showing the standard preview.'
@@ -1440,7 +1482,7 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
     }
     return res.json(result)
   } catch (error) {
-    console.error('Could not generate chat preview:', error.message)
+    console.error('Could not generate chat preview.')
     res.status(503).json({ error: 'Could not load chat preview from your shop data.' })
   }
 })
@@ -1454,7 +1496,7 @@ app.get('/api/public/widgets/:widgetId', publicWidgetLimiter, requireDatabase, a
     res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
       ...(shop.callbackRequestsEnabled && { replyEmailEnabled: emailConfiguration(process.env, app.locals.mailTransport).ready }), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
   } catch (error) {
-    console.error('Could not load public widget:', error.message)
+    console.error('Could not load public widget.')
     res.status(503).json({ error: publicWidgetUnavailable })
   }
 })
@@ -1832,7 +1874,7 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
     })
     res.json({ shopName: shop.shopName, ...result })
   } catch (error) {
-    console.error('Could not answer public widget question:', error.message)
+    console.error('Could not answer public widget question.')
     res.status(503).json({ error: publicWidgetUnavailable })
   }
 })
@@ -1840,7 +1882,7 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
 app.use((error, req, res, next) => {
   if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Request body must be valid JSON.' })
   if (error.type === 'entity.too.large') return res.status(413).json({ error: req.get('Content-Type')?.toLowerCase().startsWith('application/pdf') ? 'PDF files must be 10 MB or smaller.' : 'Request body is too large.' })
-  if (!pdfRawBodyErrors.has(error)) console.error('Unhandled API error:', error.message)
+  if (!pdfRawBodyErrors.has(error)) console.error('Unhandled API error.')
   res.status(500).json({ error: 'Unexpected server error.' })
 })
 
@@ -1861,7 +1903,7 @@ export function startServer() {
     }
     connectDatabase(mongoUri)
       .then(() => console.log('MongoDB connected.'))
-      .catch((error) => console.error('MongoDB connection failed. Check backend/.env and database network access.', error.message))
+      .catch((error) => console.error('MongoDB connection failed. Check backend/.env and database network access.'))
   })
   return server
 }

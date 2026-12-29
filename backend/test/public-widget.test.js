@@ -1,13 +1,11 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, before, test } from 'node:test'
-import dotenv from 'dotenv'
 import mongoose from 'mongoose'
 import request from 'supertest'
-import { resolve } from 'node:path'
 import Shop from '../src/models/Shop.js'
 
-dotenv.config({ path: resolve(import.meta.dirname, '../.env') })
 process.env.SEMANTIC_MODEL_API_KEY = ''
 
 const databaseName = `sr_public_widget_${Date.now()}`
@@ -33,8 +31,7 @@ async function createOwner(email) {
 }
 
 before(async () => {
-  const uri = process.env.MONGODB_URI?.trim()
-  assert.ok(uri, 'MONGODB_URI must be configured for this isolated public widget test')
+  const uri = testDatabaseUri()
   const backend = await import('../src/server.js')
   app = backend.default
   await backend.connectDatabase(uri, { dbName: databaseName, serverSelectionTimeoutMS: 15000 })

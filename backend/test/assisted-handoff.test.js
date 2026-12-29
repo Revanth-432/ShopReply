@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { after, before, mock, test } from 'node:test'
@@ -21,8 +22,7 @@ const previousAgentEnv = {
 }
 
 before(async () => {
-  const uri = process.env.SHOPREPLY_TEST_MONGODB_URI || process.env.MONGODB_URI
-  assert.ok(uri, 'Set SHOPREPLY_TEST_MONGODB_URI or configure MONGODB_URI for the isolated test')
+  const uri = testDatabaseUri()
   await connectDatabase(uri, { dbName: databaseName })
   process.env.SHOPREPLY_AGENT_ENABLED = 'true'
   process.env.SHOPREPLY_AGENT_GEMINI_API_KEY = 'fictional-test-key'

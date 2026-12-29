@@ -1,3 +1,4 @@
+import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { after, before, mock, test } from 'node:test'
@@ -20,8 +21,7 @@ let mode = 'valid'
 const previousKey = process.env.SHOPREPLY_AGENT_GEMINI_API_KEY
 
 before(async () => {
-  const uri = process.env.SHOPREPLY_TEST_MONGODB_URI || process.env.MONGODB_URI
-  assert.ok(uri, 'Set SHOPREPLY_TEST_MONGODB_URI or configure MONGODB_URI for the isolated conversation summary test')
+  const uri = testDatabaseUri()
   await connectDatabase(uri, { dbName: databaseName })
   process.env.SHOPREPLY_AGENT_GEMINI_API_KEY = 'fictional-test-key'
   mock.method(ChatGoogleGenerativeAI.prototype, 'withStructuredOutput', (schema) => ({
