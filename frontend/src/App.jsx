@@ -1,18 +1,26 @@
 import { ownerFetch as fetch, setOwnerEmail } from './ownerFetch.js'
 import { useChatMemory } from './useChatMemory.js'
 import { CatalogueResults, ChatMessages } from './ChatMessages.jsx'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import AssistedAppointmentRequest from './AssistedAppointmentRequest.jsx'
 import AssistedHandoffRequest from './AssistedHandoffRequest.jsx'
 import CataloguePage from './CataloguePage.jsx'
 import ConversationSummary from './ConversationSummary.jsx'
 import InsightsPage from './InsightsPage.jsx'
-import OwnerNotifications from './OwnerNotifications.jsx'
+import { Sculpture, Logo } from './Brand.jsx'
+import { Onboarding, OwnerNavbar } from './Workspace.jsx'
+import { Drawer, Icon, Loading, ThemePicker, Tile } from './Interface.jsx'
+import FaqEditor from './FaqEditor.jsx'
+import { CustomerBoard } from './CustomerBoard.jsx'
+import './Copper.css'
+import { copyrightYear, pageFor, routes } from './workspaceData.js'
 import LeadReview from './LeadReview.jsx'
 import KnowledgeGapsPage, { KnowledgeGapReview } from './KnowledgeGapsPage.jsx'
-import './App.css'
+import './Workspace.css'
+import { AuthExperience, AuthIcon } from './AuthExperience.jsx'
 
-const emptyFaqs = () => Array.from({ length: 3 }, () => ({ question: '', answer: '' }))
+const Landing = lazy(() => import('./Landing.jsx'))
+const versionHeader = 'X-ShopReply-Shop-Version'
 const weekdayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const defaultWeeklyHours = (saved = []) => Array.from({ length: 7 }, (_, dayOfWeek) => {
   const row = saved.find((item) => item.dayOfWeek === dayOfWeek)
@@ -33,156 +41,126 @@ function normalizeFaqs(faqs = []) {
     .filter((faq) => faq.question || faq.answer)
 }
 
-function fitFaqSlots(faqs = []) {
-  return Array.from({ length: 3 }, (_, index) => ({
-    question: faqs[index]?.question ?? '',
-    answer: faqs[index]?.answer ?? '',
-  }))
-}
-
-function SignIn({ busy, error, onSubmit }) {
-  const [mode, setMode] = useState('login')
+function SignIn({ mode, busy, error, onSubmit }) {
+  const [confirmation, confirm] = useState('')
+  const [showConfirm, toggle] = useState(false)
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [visible, setVisible] = useState(false)
   const registering = mode === 'register'
-  return (
-    <main className="auth-screen">
-      <ThemePicker />
-      <form className="auth-card" onSubmit={(event) => onSubmit(event, mode, email, password)}>
-        <a className="brand auth-brand" href="#top" aria-label="ShopReply home"><span className="brand-mark"><Icon name="shop" size={19} /></span><span>ShopReply</span></a>
-        <h1>{registering ? 'Create your owner account' : 'Sign in to ShopReply'}</h1>
-        <p>{registering ? 'Create an account to set up your shop.' : 'Sign in to manage your shop and preview.'}</p>
-        {error && <div className="auth-error" role="alert">{error}</div>}
-        <label htmlFor="auth-email">Email</label>
-        <input id="auth-email" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} />
-        <label htmlFor="auth-password">Password</label>
-        <input id="auth-password" type="password" autoComplete={registering ? 'new-password' : 'current-password'} minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} />
-        <button className="save-button auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'}</button>
-        <button className="auth-switch" type="button" onClick={() => onSubmit(null, 'switch', '', '', () => setMode(registering ? 'login' : 'register'))}>
-          {registering ? 'Already have an account? Sign in' : 'First time here? Create account'}
-        </button>
-      </form>
-    </main>
-  )
-}
-
-function Icon({ name, size = 18 }) {
-  const paths = {
-    insights: <path d="M3 3v18h18M8 16v-5m5 5V5m5 11V8" />,
-    menu: <path d="M3 6h18M3 12h18M3 18h18" />,
-    close: <path d="m6 6 12 12M6 18 18 6" />,
-    system: <><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M12 17v4M8 21h8" /></>,
-    light: <><circle cx="12" cy="12" r="4" /><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5" /></>,
-    dark: <path d="M20.8 14A9 9 0 0 1 10 3.2 9 9 0 1 0 20.8 14Z" />,
-    leads: <><circle cx="9" cy="8" r="4" /><path d="M2 20v-1a6 5 0 0 1 6-5h2a6 5 0 0 1 6 5v1m0-16a4 4 0 0 1 0 8m2 2a6 5 0 0 1 4 5v1" /></>,
-    calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M7 3v4m10-4v4M3 10h18M7 14h2m4 0h2m-8 3h2" /></>,
-    catalogue: <><path d="M3 3h9l9 9-9 9-9-9Z" /><circle cx="8" cy="8" r="1.5" /></>,
-    gaps: <><circle cx="12" cy="12" r="9" /><path d="M9 9a3 3 0 1 1 4.5 2.6c-1 .6-1.5 1-1.5 2.4m0 3h.01" /></>,
-    logout: <path d="M10 4H4v16h6m5-13 5 5-5 5m5-5H9" />,
-    shop: <><path d="M3 10v10h18V10" /><path d="m3 10 2-6h14l2 6" /><path d="M3 10a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0" /><path d="M9 20v-6h6v6" /></>,
-    chat: <><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8v.5Z" /></>,
-    send: <><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>,
-    check: <path d="m5 12 4 4L19 6" />,
-    chevron: <path d="m9 18 6-6-6-6" />,
-    plus: <><path d="M12 5v14" /><path d="M5 12h14" /></>,
-    knowledge: <><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22z" /><path d="M4 5.5v16" /><path d="M8 7h8M8 11h8" /></>,
-    embed: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="m8 10-2 2 2 2M16 10l2 2-2 2M14 9l-2 6" /></>,
+  function switchMode() {
+    onSubmit(null, 'switch', '', '', () => {
+      setVisible(false)
+      confirm('')
+      toggle(false)
+      window.location.hash = registering ? 'login' : 'register'
+    })
   }
 
-  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>
+  return (
+    <AuthExperience registering={registering} themePicker={<ThemePicker />}>
+      <form className="sr-form" aria-busy={busy} onSubmit={(event) => onSubmit(event, mode, email, password)}>
+        <h1 key={mode} id="sr-auth-title">{registering ? 'Create your account.' : 'Welcome back.'}</h1>
+        <p>{registering ? 'Bring your answers, enquiries and appointments together.' : 'Sign in to manage your shop and reply to customers.'}</p>
+        {error && <div className="auth-error" role="alert">{error}</div>}
+        <label htmlFor="auth-email">Email</label>
+        <div className="sr-field">
+          <input id="auth-email" type="email" autoComplete="email" placeholder="name@example.com" required value={email} onChange={(event) => setEmail(event.target.value)} />
+        </div>
+        <label htmlFor="auth-password">Password</label>
+        <div className="sr-field">
+          <input id="auth-password" type={visible ? 'text' : 'password'} autoComplete={registering ? 'new-password' : 'current-password'}
+            aria-describedby={registering ? 'sr-password-guide' : undefined} placeholder={registering ? 'Create a password' : 'Enter your password'}
+            minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} />
+          <button type="button" aria-label={visible ? 'Hide password' : 'Show password'} aria-controls="auth-password"
+            onClick={() => setVisible(!visible)}><AuthIcon name={visible ? 'hidden' : 'eye'} size={20} /></button>
+        </div>
+        {registering && <>
+          <small id="sr-password-guide">Use 8 to 128 characters. {password.length > 0 && password.length < 8 && (8-password.length)+' more required.'}</small>
+          <label htmlFor="confirm-password">Confirm password</label>
+          <div className="sr-field">
+            <input type={showConfirm ? 'text' : 'password'} id="confirm-password" required autoComplete="new-password"
+              placeholder="Repeat your password" value={confirmation} onChange={e => confirm(e.target.value)}
+              ref={node => { node?.setCustomValidity(confirmation && confirmation !== password ? 'Passwords must match.' : '') }}/>
+            <button type="button" aria-label={showConfirm ? 'Hide confirmation' : 'Show confirmation'} onClick={() => toggle(!showConfirm)}><AuthIcon name={showConfirm ? 'hidden' : 'eye'} size={20}/></button>
+          </div>
+          {confirmation && confirmation !== password && <small role="status">Passwords must match.</small>}
+        </>}
+        <button className="auth-submit" type="submit" disabled={busy}>
+          {busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'}
+        </button>
+        <div className="sr-switch-line">
+          {registering ? 'Already have an account?' : "Don't have an account?"}{' '}
+          <button className="auth-switch" type="button" disabled={busy} onClick={switchMode}>
+            {registering ? 'Sign in' : 'Create an account'}
+          </button>
+        </div>
+      </form>
+    </AuthExperience>
+  )
 }
 
 const pageHeadings = {
   insights: ['Business Insights', 'Review requests and frequently flagged questions. Callback totals exclude human handoffs.'],
-  dashboard: ['Shop setup', 'Update your shop name and frequently asked questions.'],
+  dashboard: ['Business settings', 'Manage your business name, account and appearance.'],
   preview: ['Chat preview', 'Test your assistant privately with saved answers and your customer catalogue.'],
-  knowledge: ['Knowledge Base', 'Add answers, notes or PDFs and choose what customers can see.'],
+  knowledge: ['Knowledge Base', 'Give your AI assistant the information it needs to answer customers accurately.'],
   knowledgeGaps: ['Knowledge Gaps', 'Review flagged questions and mark them resolved after adding an answer.'],
-  catalogue: ['Catalogue', 'Manage your products, services and prices. Choose what customers can see.'],
-  widget: ['Embed widget', 'Choose what visitors can ask and install the widget on your site.'],
-  leads: ['Leads', 'Review callback requests and reply to visitors who asked for help.'],
+  catalogue: ['Catalogue', 'Manage the products and services your assistant can recommend to customers.'],
+  widget: ['Embed Widget', 'Choose what visitors can ask and install the widget on your site.'],
+  leads: ['Leads', 'Manage customer enquiries and callback requests.'],
   conversation: ['Visitor conversation', 'Reply to a visitor’s request for help.'],
-  appointments: ['Appointment requests', 'Review pending appointment requests for your shop.'],
+  appointments: ['Appointment requests', 'Confirm scheduled requests to reserve a slot. Other confirmations only record your decision.'],
 }
 
-const themeOptions = ['system', 'light', 'dark']
-
-// Only the owner's app reads a saved appearance. Embeds follow the visitor's system.
-if (!window.location.pathname.startsWith('/embed/')) {
-  try {
-    const saved = localStorage.getItem('shopreply.theme')
-    if (themeOptions.includes(saved)) document.documentElement.dataset.theme = saved
-  } catch {
-    // Use system colours when storage is unavailable.
-  }
-}
-
-function ThemePicker() {
-  const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'system')
-
-  function selectTheme(value) {
-    setTheme(value)
-    document.documentElement.dataset.theme = value
-    try {
-      localStorage.setItem('shopreply.theme', value)
-    } catch {
-      // The selection still applies in tabs where storage is blocked.
-    }
-  }
-
-  return (
-    <div className="theme-picker" role="group" aria-label="Appearance">
-      {themeOptions.map((option) => (
-        <button key={option} type="button" aria-label={`Use ${option} theme`} title={`Use ${option} theme`}
-          aria-pressed={theme === option} onClick={() => selectTheme(option)}>
-          <Icon name={option} size={17} />
-        </button>
-      ))}
-    </div>
-  )
-}
-
-function Sidebar({ children }) {
-  const drawer = useRef(null)
-  const [mobile, setMobile] = useState(() => matchMedia('(max-width: 900px)').matches)
-
-  useEffect(() => {
-    const screen = matchMedia('(max-width: 900px)')
-    function resize() { setMobile(screen.matches) }
-    screen.addEventListener('change', resize)
-    return () => screen.removeEventListener('change', resize)
-  }, [])
-
-  if (!mobile) return <aside className="sidebar">{children}</aside>
-
-  return (
-    <div className="mobile-menu">
-      <button className="icon-button" type="button" aria-label="Open navigation" aria-haspopup="dialog"
-        onClick={() => drawer.current.showModal()}><Icon name="menu" size={22} /></button>
-      <dialog className="drawer" aria-label="Workspace navigation" ref={drawer}
-        onClick={(event) => {
-          if (event.target === drawer.current || event.target.closest('a')) drawer.current.close()
-          if (event.target.closest('.mobile-page-nav button')) {
-            drawer.current.close()
-            window.scrollTo(0, 0)
-            document.querySelector('.page-heading h1')?.focus({ preventScroll: true })
-          }
-        }}>
-        <div className="sidebar">
-          <button className="icon-button drawer-close" type="button" aria-label="Close navigation"
-            onClick={() => drawer.current.close()}><Icon name="close" size={21} /></button>
-          {children}
-        </div>
-      </dialog>
-    </div>
-  )
+async function addSource(csrfToken, title, content) {
+  const response = await fetch('/api/knowledge-sources', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+    body: JSON.stringify({ title, content }),
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
+  return payload.source
 }
 
 function matchesPublication(source) {
   return source.content === source.publishedContent && (!source.fromReply || source.title === source.publishedQuestion)
 }
 
-function KnowledgeBasePage({ csrfToken, recordId }) {
+function KnowledgeBasePage({ csrfToken, recordId, savedFaqs, editor, resetFaqs, go, unavailable }) {
+  const [panel, setPanel] = useState(['faq','text','pdf'].includes(recordId) ? recordId : '')
+  const [expanded, expand] = useState(Boolean(recordId && !panel))
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState('All')
+  const [sort, setSort] = useState('Recent')
+  const [publication, setPublication] = useState(null)
+  const published = publication?.faqs === savedFaqs ? publication.indexes : null
+  useEffect(() => {
+    const controller = new AbortController()
+    fetch('/api/widget', { signal: controller.signal })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => { if (!controller.signal.aborted) setPublication({ faqs: savedFaqs, indexes: data?.widget?.selectedFaqIndexes }) })
+      .catch(() => { if (!controller.signal.aborted) setPublication(null) })
+    return () => controller.abort()
+  }, [savedFaqs])
+
+  function reveal() {
+    setPanel('')
+    expand(true)
+    setSearch('')
+    setFilter('All')
+    setSort('Recent')
+  }
+  function cancel() {
+    setPanel('')
+    setTitle('')
+    setContent('')
+    setPdfFile(null)
+    setScanAll(false)
+    setPdfError('')
+    setError('')
+  }
   const [sources, setSources] = useState([])
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
@@ -238,14 +216,9 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
     setMessage('')
     setError('')
     try {
-      const response = await fetch('/api/knowledge-sources', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ title, content }),
-      })
-      const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
-      setSources((current) => [payload.source, ...current])
+      const source = await addSource(csrfToken, title, content)
+      setSources(current => [source, ...current])
+      reveal()
       setTitle('')
       setContent('')
       setMessage('Source saved')
@@ -369,6 +342,7 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
       if (input) input.value = ''
       if (sourceId && editingSourceId === sourceId) setEditingSourceId('')
       setScanAll(false)
+      reveal()
       setPdfResult({ id: payload.source.id, ...payload.extraction })
     } catch (uploadError) {
       setPdfError(`Could not process PDF: ${uploadError.message}`)
@@ -377,14 +351,30 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
     }
   }
 
-  return (
-    <section className="setup-panel knowledge-panel" id="knowledge-base" aria-labelledby="knowledge-title">
-      <div className="section-heading">
-        <div className="section-icon"><Icon name="knowledge" size={19} /></div>
-        <div><h2 id="knowledge-title">Text, PDFs and visitor Q&A</h2><p>Add shop information for your assistant to reference after checking saved FAQs. Sources stay private until you publish them.</p></div>
-      </div>
+
+  const entries = [
+    ...savedFaqs.map((faq,i) => ({ title: faq.question, content: faq.answer, faq: true, published: published?.includes(i) })),
+    ...sources,
+  ]
+  const visible = entries.filter(item => {
+    if (filter === 'FAQs' && !item.faq || filter === 'Text & PDFs' && item.faq) return false
+    if (filter === 'Published' && !item.published) return false
+    if (filter === 'Drafts' && item.published !== false && (item.faq || matchesPublication(item))) return false
+    return (item.title+' '+item.content).toLowerCase().includes(search.trim().toLowerCase())
+  })
+  if (sort === 'Title') visible.sort((a,b) => a.title.localeCompare(b.title))
+  return <section id="knowledge-base">
+    <div className="tiles">
+      <Tile icon="gaps" title="Add FAQs" action="Manage FAQs" disabled={unavailable} onClick={() => setPanel('faq')}>Add common customer questions and answers.</Tile>
+      <Tile icon="knowledge" title="Add information" action="Write a source" onClick={() => setPanel('text')}>Share business details, policies and instructions.</Tile>
+      <Tile icon="plus" title="Add PDF" action="Upload a PDF" onClick={() => setPanel('pdf')}>Extract text from documents, catalogues and guides.</Tile>
+    </div>
+    {panel === 'faq' && !unavailable && editor(saved => {
+      if (saved) { reveal(); setMessage('FAQs saved. Check publication in Embed Widget.') }
+      else { resetFaqs(); setPanel('') }
+    })}
+    {panel === 'text' && <Drawer title="Add information" busy={isSaving} onClose={cancel}>
       {error && <div className="api-alert" role="alert">{error}</div>}
-      {message && <p className="knowledge-message" role="status">{message}</p>}
       <form className="knowledge-form" onSubmit={saveSource}>
         <label className="field-label" htmlFor="source-title">Source title</label>
         <input id="source-title" value={title} onChange={(event) => { setTitle(event.target.value); setMessage(''); setError('') }} maxLength={120} placeholder="e.g. Services and prices" required disabled={isSaving} />
@@ -392,10 +382,17 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
         <p className="widget-note">You can paste several Q&amp;As here. Start each question with “Q:” and each answer on the next line with “A:”.</p>
         <textarea id="source-content" value={content} onChange={(event) => { setContent(event.target.value); setMessage(''); setError('') }} maxLength={20000} rows={7} placeholder="Add details customers may ask about…" required disabled={isSaving} />
         <div className="knowledge-form-footer"><span>{content.length.toLocaleString()} / 20,000 characters</span><button className="save-button" type="submit" disabled={isSaving || !title.trim() || !content.trim()}>{isSaving ? 'Saving…' : 'Save source'} <span>→</span></button></div>
+        <button type="button" onClick={cancel} disabled={isSaving}>Cancel</button>
       </form>
+    </Drawer>}
+    {panel === 'pdf' && <Drawer title="Add PDF" busy={!!updatingId} onClose={cancel}>
       <form className="knowledge-form pdf-upload-form" onSubmit={uploadPdf}>
-        <label className="field-label" htmlFor="source-pdf">Upload a PDF</label>
+        <label className="drop" onDragOver={e => e.preventDefault()} onDrop={e => {
+          e.preventDefault()
+          if (!updatingId) { setPdfFile(e.dataTransfer.files[0] || null); setPdfError('') }
+        }}><span className="file-art" aria-hidden="true"><Icon name="knowledge"/></span>Drop a PDF here or browse
         <input id="source-pdf" type="file" accept=".pdf,application/pdf" onChange={(event) => { setPdfFile(event.target.files?.[0] || null); setPdfError(''); setError(''); setMessage('') }} disabled={Boolean(updatingId || isLoading || deletingId)} />
+        </label>
         <p className="widget-note">Up to 10 MB, 50 pages and 20,000 characters. We use English OCR on pages without selectable text and discard the PDF after reading it.</p>
         <label className="widget-toggle">
           <input type="checkbox" checked={scanAll} onChange={event => setScanAll(event.target.checked)} disabled={Boolean(updatingId)} />
@@ -404,13 +401,37 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
         {pdfError && <div ref={pdfErrorRef} className="api-alert" role="alert">{pdfError}</div>}
         <div className="knowledge-form-footer"><span>{pdfFile ? `${pdfFile.name} · ${(pdfFile.size / (1024 * 1024)).toFixed(1)} MB` : 'PDF sources stay private drafts'}</span><button className="save-button" type="submit" disabled={!pdfFile || Boolean(updatingId || isLoading || deletingId)}>{updatingId === 'new-pdf-source' ? 'Extracting…' : 'Upload PDF'} <span>→</span></button></div>
       </form>
-      <div className="knowledge-list" aria-live="polite">
-        <div className="knowledge-list-heading"><h3>Your sources</h3><span>{sources.length}</span></div>
-        {isLoading && <p className="knowledge-empty">Loading sources…</p>}
-        {!isLoading && sources.length === 0 && <p className="knowledge-empty">No sources yet. Paste text or upload a PDF above.</p>}
-        {!isLoading && sources.map((source) => (
+    </Drawer>}
+    {!panel && <>
+      {error && <div className="api-alert" role="alert">{error}</div>}
+      {message && <p className="knowledge-message" role="status">{message}</p>}
+        {pdfError && <div ref={pdfErrorRef} className="api-alert" role="alert">{pdfError}</div>}
+    </>}
+    <section className="panel library">
+      <button type="button" className="reveal" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+        <Icon name="knowledge"/>View your sources <span>{isLoading || unavailable ? '…' : entries.length}</span><Icon name="chevron"/>
+      </button>
+      {expanded && <div className="records">
+        <div className="filters">
+          <input type="search" placeholder="Search sources" aria-label="Search sources" value={search} onChange={e => setSearch(e.target.value)}/>
+          <select aria-label="Filter sources" value={filter} onChange={e => setFilter(e.target.value)}>
+            {['All','FAQs','Text & PDFs','Published','Drafts'].map(option => <option key={option}>{option}</option>)}
+          </select>
+          <select aria-label="Source order" value={sort} onChange={e => setSort(e.target.value)}><option value="Recent">FAQs first</option><option value="Title">Title A–Z</option></select>
+        </div>
+        <p className="widget-note">FAQs are published in Embed Widget. PDF extracts and text are stored together.</p>
+        {sources.length > 0 && <label className="widget-toggle"><input type="checkbox" checked={scanAll} onChange={e => setScanAll(e.target.checked)} disabled={!!updatingId}/>Use OCR on every page for PDF replacement</label>}
+        {isLoading ? <Loading label="Loading sources"/> : !visible.length ? <p className="knowledge-empty">No sources to show.</p> :
+          visible.map((source,index) => source.faq ?
+          <article key={'faq-'+index} className="knowledge-source">
+            <div className="knowledge-source-heading"><div><Icon name="gaps"/><h4>{source.title}</h4><span className="widget-note">FAQ</span></div>
+              <span className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published === undefined ? 'Check widget settings' : source.published ? 'Published' : 'Private'}</span></div>
+            <details className="knowledge-preview"><summary>Preview answer</summary><p>{source.content}</p></details>
+            <div className="knowledge-source-actions"><button onClick={() => setPanel('faq')}>Edit FAQs</button>
+              <button onClick={() => go('widget')}>Manage publication</button></div>
+          </article> : (
           <article className="knowledge-source" id={`source-${source.id}`} tabIndex={-1} key={source.id}>
-            <div className="knowledge-source-heading"><div>{source.fromReply && <span className="widget-note">Visitor Q&amp;A</span>}<h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (matchesPublication(source) ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
+            <div className="knowledge-source-heading"><div><Icon name="knowledge"/>{source.fromReply && <span className="widget-note">Visitor Q&amp;A</span>}<h4>{source.title}</h4><time>{new Date(source.createdAt).toLocaleDateString()}</time><p className="status" data-status={source.published ? 'Published' : 'Private'}>{source.published ? (matchesPublication(source) ? 'Published' : 'Published · draft edits are not live') : 'Private'}</p></div><button className="source-delete" type="button" onClick={() => deleteSource(source.id)} disabled={Boolean(deletingId || updatingId)}>{deletingId === source.id ? 'Deleting…' : 'Delete'}</button></div>
             {pdfResult?.id === source.id && (
               <div className="knowledge-message" role="status">
                 <strong>{source.content.length.toLocaleString()} characters</strong>
@@ -441,13 +462,17 @@ function KnowledgeBasePage({ csrfToken, recordId }) {
             </form>}
           </article>
         ))}
-      </div>
+      </div>}
     </section>
-  )
+    <button className="auth-switch" onClick={() => go('knowledgeGaps')}>Review knowledge gaps →</button>
+  </section>
 }
 
 function EmbedWidgetPage({ csrfToken }) {
+  const [loaded, setLoaded] = useState(false)
+  const [showPreview, setShowPreview] = useState(false)
   const [widgetId, setWidgetId] = useState('')
+  const version = useRef(null)
   const [savedFaqs, setSavedFaqs] = useState([])
   const [enabled, setEnabled] = useState(false)
   const [replyEmailSetup, setReplyEmailSetup] = useState(null)
@@ -481,6 +506,8 @@ function EmbedWidgetPage({ csrfToken }) {
         ])
         if (!shopResponse.ok) throw new Error(shopPayload.error || `Request failed (${shopResponse.status})`)
         if (!widgetResponse.ok) throw new Error(widgetPayload.error || `Request failed (${widgetResponse.status})`)
+        version.current = widgetResponse.headers.get(versionHeader)
+        if (shopResponse.headers.get(versionHeader) !== version.current) throw new Error('FAQs changed. Refresh before choosing which to publish.')
         setSavedFaqs(normalizeFaqs(shopPayload.shop.faqs))
         setWidgetId(widgetPayload.widget.publicWidgetId)
         setEnabled(widgetPayload.widget.enabled)
@@ -493,6 +520,7 @@ function EmbedWidgetPage({ csrfToken }) {
         setAvailabilityServiceName(widgetPayload.widget.availabilityServiceName || '')
         setWeeklyWorkingHours(defaultWeeklyHours(widgetPayload.widget.weeklyWorkingHours || []))
         setSelectedFaqIndexes(widgetPayload.widget.selectedFaqIndexes)
+        setLoaded(true)
       } catch (loadError) {
         if (loadError.name !== 'AbortError') setError(`Could not load widget settings: ${loadError.message}`)
       } finally {
@@ -519,11 +547,12 @@ function EmbedWidgetPage({ csrfToken }) {
     try {
       const response = await fetch('/api/widget', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, [versionHeader]: version.current },
         body: JSON.stringify({ enabled, faqIndexes: selectedFaqIndexes, callbackRequestsEnabled, appointmentRequestsEnabled, timezone: shopTimezone, availabilityEnabled, availabilityStaffName, availabilityServiceName, weeklyWorkingHours }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
+      version.current = response.headers.get(versionHeader)
       setWidgetId(payload.widget.publicWidgetId)
       setEnabled(payload.widget.enabled)
       setCallbackRequestsEnabled(payload.widget.callbackRequestsEnabled)
@@ -569,9 +598,10 @@ function EmbedWidgetPage({ csrfToken }) {
       </div>
       {error && <div className="api-alert" role="alert">{error}</div>}
       {message && <p className="knowledge-message" role="status">{message}</p>}
-      {isLoading ? <p className="knowledge-empty">Loading widget settings…</p> : <>
+      {isLoading ? <Loading label="Loading widget settings"/> : loaded && <>
         <form className="widget-settings-form" onSubmit={saveSettings}>
           <label className="widget-toggle"><input type="checkbox" checked={enabled} onChange={(event) => { setEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving} /><span><strong>Enable public widget</strong><small>Visitors can see published FAQs and approved Knowledge Base answers.</small></span></label>
+          <h3>Customer permissions</h3>
           <label className="widget-toggle"><input type="checkbox" checked={callbackRequestsEnabled} onChange={(event) => { setCallbackRequestsEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving || !enabled} /><span><strong>Allow callback requests</strong><small>Visitors can submit their contact details for this request only.</small></span></label>
           {callbackRequestsEnabled && replyEmailSetup && <aside className="reply-email-note">
             <strong>Ask a person · Email replies</strong>
@@ -582,6 +612,7 @@ function EmbedWidgetPage({ csrfToken }) {
                 {replyEmailSetup.local && <p>Open email links on the computer running ShopReply.</p>}
               </>}
           </aside>}
+          <h3>Appointment requests</h3>
           <div className="timezone-field">
             <label className="field-label" htmlFor="shop-timezone">Shop timezone (IANA)</label>
             <input id="shop-timezone" className="widget-timezone-input" value={shopTimezone} onChange={(event) => { setShopTimezone(event.target.value); setMessage(''); setError('') }} placeholder="e.g. Asia/Kolkata" maxLength={100} disabled={isSaving} />
@@ -598,6 +629,7 @@ function EmbedWidgetPage({ csrfToken }) {
               <label className="field-label" htmlFor="availability-service">One service · 30 minutes</label>
               <input id="availability-service" className="widget-timezone-input" value={availabilityServiceName} maxLength={120} onChange={(event) => { setAvailabilityServiceName(event.target.value); setMessage(''); setError('') }} placeholder="e.g. Consultation" disabled={isSaving} />
             </div>
+            <h3>Working hours</h3>
             <div className="weekly-hours-list">{weeklyWorkingHours.map((row) => <div className="weekly-hours-row" key={row.dayOfWeek}>
               <label><input type="checkbox" checked={row.enabled} onChange={(event) => setWeeklyWorkingHours((current) => current.map((item) => item.dayOfWeek === row.dayOfWeek ? { ...item, enabled: event.target.checked } : item))} disabled={isSaving} />{weekdayNames[row.dayOfWeek]}</label>
               <select aria-label={`${weekdayNames[row.dayOfWeek]} start time`} value={row.startTime} onChange={(event) => setWeeklyWorkingHours((current) => current.map((item) => item.dayOfWeek === row.dayOfWeek ? { ...item, startTime: event.target.value } : item))} disabled={isSaving || !row.enabled}>{halfHourTimes.map((time) => <option key={time}>{time}</option>)}</select>
@@ -608,12 +640,20 @@ function EmbedWidgetPage({ csrfToken }) {
           </div>
           <div className="widget-faq-list">
             <h3>FAQs to publish</h3>
-            {savedFaqs.length === 0 && <p className="knowledge-empty">Save at least one complete FAQ in Shop setup before publishing.</p>}
+            {savedFaqs.length === 0 && <p className="knowledge-empty">Save at least one complete FAQ in Knowledge Base before publishing.</p>}
             {savedFaqs.map((faq, index) => <label className="widget-faq-choice" key={`${index}-${faq.question}`}><input type="checkbox" checked={selectedFaqIndexes.includes(index)} onChange={() => toggleFaq(index)} disabled={isSaving} /><span><strong>{faq.question}</strong><small>{faq.answer}</small></span></label>)}
           </div>
           <div className="form-footer"><span className="save-feedback visible">{enabled ? 'Public widget' : 'Widget disabled'}</span><button className="save-button" type="submit" disabled={isSaving}>{isSaving ? 'Saving…' : 'Save widget settings'} <span>→</span></button></div>
         </form>
         <div className="widget-snippet-section">
+          <div className="row"><h2>Website installation</h2>
+            <button type="button" aria-expanded={showPreview} onClick={() => setShowPreview(!showPreview)}>Preview saved widget</button>
+          </div>
+          {showPreview && <Drawer title="Saved widget" onClose={()=>setShowPreview(false)}>
+            <p className="widget-note">This is your public widget. Submitted requests reach your shop.</p>
+            <iframe className="embed-sample" title="Preview saved widget" src={embedUrl} referrerPolicy="no-referrer"/>
+            <a target="_blank" rel="noreferrer" href={embedUrl}>Open in a new tab ↗</a>
+          </Drawer>}
           <div className="knowledge-list-heading"><h3>Install script</h3><button type="button" className="source-delete" onClick={() => copySnippet(installScript)} disabled={!installScript}>{copied === installScript ? 'Copied' : 'Copy install script'}</button></div>
           <textarea className="widget-snippet" value={installScript} readOnly aria-label="Website install script" rows={2} />
           <p className="widget-note">Add this line where you want the chat launcher on your website. It loads the chat iframe from this ShopReply origin.</p>
@@ -626,12 +666,6 @@ function EmbedWidgetPage({ csrfToken }) {
       </>}
     </section>
   )
-}
-
-function focusRecord(node) {
-  if (!node) return
-  node.focus({ preventScroll: true })
-  node.scrollIntoView({ block: 'center' })
 }
 
 function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
@@ -674,10 +708,8 @@ function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
     }
   }
 
-  return <section className="setup-panel leads-panel" aria-labelledby="leads-title">
-    <div className="section-heading"><div className="section-icon"><Icon name="leads" size={19} /></div><div><h2 id="leads-title">Visitor requests</h2></div></div>
-    {error && <div className="api-alert" role="alert">Could not load callback requests: {error}</div>}
-    {loading ? <p className="knowledge-empty">Loading callback requests…</p> : leads.length === 0 ? <p className="knowledge-empty">No callback requests yet.</p> : <div className="leads-list">{leads.map((lead) => <article id={`request-${lead.id}`} className="lead-card" key={lead.id} tabIndex={-1} ref={lead.id === recordId ? focusRecord : null}>
+  return <CustomerBoard records={leads} loading={loading} error={error} recordId={recordId}>
+    {lead => <article className="lead-card">
       <div className="lead-heading"><h3>{lead.name}</h3><span className="status" data-status={lead.status}>{lead.status}</span></div>
       {lead.type === 'human_handoff' && <><span className="lead-handoff-label">Needs human help</span><p className="lead-question">{lead.question}</p></>}
       {lead.type === 'human_handoff' && lead.conversationId && <button className="lead-conversation-link" type="button" onClick={() => onOpenConversation(lead.conversationId)}>Open conversation</button>}
@@ -687,8 +719,8 @@ function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
       {lead.status !== 'Closed' && <button className="lead-next-action" type="button" disabled={savingLeadId === lead.id} onClick={() => advanceLead(lead)}>{savingLeadId === lead.id ? 'Saving…' : lead.status === 'New' ? 'Mark contacted' : 'Close lead'}</button>}
       {statusErrors[lead.id] && <p className="api-alert" role="alert">Could not update status: {statusErrors[lead.id]}</p>}
       {lead.type === 'callback' && <LeadReview leadId={lead.id} csrfToken={csrfToken} />}
-    </article>)}</div>}
-  </section>
+    </article>}
+  </CustomerBoard>
 }
 
 function OwnerConversationPage({ conversationId, csrfToken, onBack, onReview }) {
@@ -859,10 +891,8 @@ function AppointmentRequestsPage({ csrfToken, recordId }) {
       setSavingRequestId('')
     }
   }
-  return <section className="setup-panel leads-panel" aria-labelledby="appointments-title">
-    <div className="section-heading"><div className="section-icon"><Icon name="calendar" size={19} /></div><div><h2 id="appointments-title">Booking decisions</h2><p>Confirming a scheduled appointment reserves its slot. Confirming a request-only appointment records your decision.</p></div></div>
-    {error && <div className="api-alert" role="alert">Could not load appointment requests: {error}</div>}
-    {loading ? <p className="knowledge-empty">Loading appointment requests…</p> : requests.length === 0 ? <p className="knowledge-empty">No appointment requests yet.</p> : <div className="leads-list">{requests.map((item) => <article id={`request-${item.id}`} className="lead-card" key={item.id} tabIndex={-1} ref={item.id === recordId ? focusRecord : null}>
+  return <CustomerBoard appointments records={requests} loading={loading} error={error} recordId={recordId}>
+    {item => <article className="lead-card">
       <div className="lead-heading"><h3>{item.service}</h3><span className="status" data-status={item.status}>{item.status}{item.status === 'Confirmed' && !item.availabilityManaged ? ' · recorded decision' : ''}</span></div>
       <p>{new Date(item.preferredAt).toLocaleString(undefined, { timeZone: item.timezone, dateStyle: 'medium', timeStyle: 'short' })} ({item.timezone})</p>
       <p>{item.name} · <a href={`tel:${item.phone}`}>{item.phone}</a></p>
@@ -877,8 +907,8 @@ function AppointmentRequestsPage({ csrfToken, recordId }) {
         <button className="appointment-decline-action" type="button" disabled={savingRequestId === item.id} onClick={() => decideRequest(item, 'Declined')}>{savingRequestId === item.id ? 'Saving…' : 'Decline'}</button>
       </div>}
       {decisionErrors[item.id] && <p className="api-alert" role="alert">{item.status === 'Pending' && 'Could not save decision: '}{decisionErrors[item.id]}</p>}
-    </article>)}</div>}
-  </section>
+    </article>}
+  </CustomerBoard>
 }
 
 function ShopWarnings({ savedFaqs }) {
@@ -906,6 +936,7 @@ function ShopWarnings({ savedFaqs }) {
 }
 
 function App() {
+  const [activity, setActivity] = useState(null)
   const [user, setUser] = useState(null)
   useEffect(() => {
     setOwnerEmail(user?.email)
@@ -917,13 +948,39 @@ function App() {
   const [csrfToken, setCsrfToken] = useState('')
   const [authError, setAuthError] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
-  const [{ activePage, recordId }, navigate] = useState({ activePage: 'dashboard' })
+  const [publicPage, setPublicPage] = useState(() => location.hash.slice(1))
+  const [onboarding, setOnboarding] = useState(false)
+  const [{ activePage, recordId, revision }, navigate] = useState(() => ({ activePage: pageFor(location.hash.slice(1)) }))
   function setActivePage(page, target) {
-    navigate({ activePage: page, recordId: target })
+    const hash = '#' + routes[page]
+    if (location.hash !== hash) history.pushState(null, '', hash)
+    navigate(previous => ({ activePage: page, recordId: target, revision: (previous.revision || 0) + 1 }))
+    window.scrollTo(0, 0)
   }
+  useEffect(() => {
+    function sync() {
+      const hash = location.hash.slice(1)
+      if (user) {
+        const editor = document.querySelector('.faq-editor')
+        if (editor && (editor.getAttribute('aria-busy') === 'true' ||
+            (editor.dataset.dirty === 'true' && !window.confirm('Discard unsaved FAQ changes?')))) {
+          history.pushState(null, '', '#knowledge-base')
+          return
+        }
+        navigate({ activePage: pageFor(hash) })
+        window.scrollTo(0,0)
+      } else {
+        setPublicPage(hash)
+        if (csrfToken) setAuthError('')
+        if (['home','login','register'].includes(hash)) window.scrollTo(0,0)
+      }
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [user, csrfToken])
   const [activeConversationId, setActiveConversationId] = useState('')
   const [draftName, setDraftName] = useState('')
-  const [draftFaqs, setDraftFaqs] = useState(emptyFaqs)
+  const [faqLimit, setFaqLimit] = useState(Infinity)
   const [savedName, setSavedName] = useState('')
   const [savedFaqs, setSavedFaqs] = useState([])
   const [saveMessage, setSaveMessage] = useState('')
@@ -971,7 +1028,7 @@ function App() {
     return () => { active = false }
   }, [])
 
-  const hasUnsavedChanges = (draftName.trim() || 'Your shop') !== savedName || JSON.stringify(normalizeFaqs(draftFaqs)) !== JSON.stringify(savedFaqs)
+  const hasUnsavedChanges = (draftName.trim() || 'Your shop') !== savedName
 
   useEffect(() => {
     const controller = new AbortController()
@@ -987,7 +1044,7 @@ function App() {
         setSavedName(shop.shopName)
         setSavedFaqs(faqs)
         setDraftName(shop.shopName)
-        setDraftFaqs(fitFaqSlots(faqs))
+        setFaqLimit(Number(response.headers.get('X-ShopReply-FAQ-Limit')) || Infinity)
       } catch (error) {
         if (error.name !== 'AbortError') setLoadError(`Could not load shop settings: ${error.message}`)
       } finally {
@@ -1023,14 +1080,14 @@ function App() {
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       await refreshCsrf()
       setUser(payload.user)
-      setActivePage('dashboard')
+      setOnboarding(mode === 'register')
+      setActivePage(pageFor(publicPage))
       setActiveConversationId('')
       setAuthError('')
       setLoadError('')
       setSaveError('')
       setSaveMessage('')
       setDraftName('')
-      setDraftFaqs(emptyFaqs())
       setSavedName('')
       setSavedFaqs([])
       setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
@@ -1055,12 +1112,16 @@ function App() {
       setAuthError(`Could not confirm sign out. Please try again. ${error.message}`)
       return
     }
+    setActivity(null)
     setUser(null)
-    setActivePage('dashboard')
+    setOnboarding(false)
+    history.replaceState(null, '', location.pathname)
+    setPublicPage('')
+    navigate({ activePage: 'insights' })
+    window.scrollTo(0, 0)
     setActiveConversationId('')
     setAuthError('')
     setDraftName('')
-    setDraftFaqs(emptyFaqs())
     setSavedName('')
     setSavedFaqs([])
     setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
@@ -1080,25 +1141,25 @@ function App() {
     try { await refreshCsrf() } catch (error) { setAuthError(`Could not start a secure sign-in: ${error.message}`) }
   }
 
-  function updateFaq(index, field, value) {
-    setDraftFaqs((current) => current.map((faq, faqIndex) => (
-      faqIndex === index ? { ...faq, [field]: value } : faq
-    )))
-    setSaveMessage('')
-    setSaveError('')
-  }
-
-  async function saveSettings(event) {
+  async function saveSettings(event, field = 'name', draftFaqs) {
     event.preventDefault()
     setIsSaving(true)
     setSaveMessage('')
     setSaveError('')
 
     try {
+      // The shop endpoint replaces both fields. Keep the other field from the latest server record.
+      const latest = await fetch('/api/shop')
+      if (!latest.ok) throw new Error('Could not check the current shop. Please try again.')
+      const { shop: current } = await latest.json()
+      const editingFaqs = field === 'faqs'
+      if (editingFaqs ? JSON.stringify(normalizeFaqs(current.faqs)) !== JSON.stringify(savedFaqs) : current.shopName !== savedName) {
+        throw new Error('These details changed in another tab. Refresh before saving.')
+      }
       const response = await fetch('/api/shop', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ shopName: draftName, faqs: draftFaqs }),
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, [versionHeader]: latest.headers.get(versionHeader) },
+        body: JSON.stringify({ shopName: editingFaqs ? current.shopName : draftName, faqs: editingFaqs ? draftFaqs : current.faqs }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
@@ -1108,9 +1169,9 @@ function App() {
       setLoadError('')
       setSavedName(shop.shopName)
       setSavedFaqs(faqs)
-      setDraftName(shop.shopName)
-      setDraftFaqs(fitFaqSlots(faqs))
-      setSaveMessage('Your changes are saved')
+      if (!editingFaqs || draftName === savedName) setDraftName(shop.shopName)
+      setSaveMessage(editingFaqs ? 'FAQs saved' : 'Your changes are saved')
+      return true
     } catch (error) {
       setSaveError(`Could not save changes: ${error.message}`)
     } finally {
@@ -1153,13 +1214,13 @@ function App() {
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       const language = Object.hasOwn(privatePreviewReceipts, payload.replyLanguage) ? payload.replyLanguage : 'en'
       setMessages((current) => [...current, { role: 'assistant', language, catalogue: payload.catalogue, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
-      if (useAgentPreview && payload.handoffOffered === true) {
+      if (payload.handoffOffered === true) {
         setHandoff({ question: submitted, language, idempotencyKey: crypto.randomUUID(), status: 'offered' })
       }
       if (useAgentPreview && typeof payload.knowledgeGapOffer === 'string') {
         setKnowledgeGap({ question: submitted, token: payload.knowledgeGapOffer, status: 'offered' })
       }
-      if (useAgentPreview && payload.appointmentOffer) {
+      if (payload.appointmentOffer) {
         const offer = { ...payload.appointmentOffer, language, idempotencyKey: crypto.randomUUID() }
         currentAppointmentOffer.current = offer
         setAppointmentOffer(offer)
@@ -1181,125 +1242,87 @@ function App() {
     setAppointmentSent(sent ? offer.language : false)
   }
 
-  if (!authChecked) return <main className="auth-screen"><div className="auth-card">Connecting securely…</div></main>
-  if (!user) return <SignIn busy={authBusy} error={authError} onSubmit={authenticate} />
+  if (!authChecked) return <main className="boot" role="status">ShopReply</main>
+  if (!user) {
+    if (['register','login'].includes(publicPage) || (Object.values(routes).includes(publicPage) && publicPage !== 'top')) {
+      return <SignIn mode={publicPage === 'register' ? 'register' : 'login'} busy={authBusy} error={authError} onSubmit={authenticate} />
+    }
+    return <Suspense fallback={<main className="boot" role="status">ShopReply</main>}><Landing/></Suspense>
+  }
+  const shop = <>
+    <div className="section-heading shop-identity"><span className="monogram">{(draftName.trim()[0] || '?').toUpperCase()}</span>
+      <h2>{draftName.trim() || 'Your shop'}</h2></div>
+    <label className="field-label" htmlFor="shop-name">Shop name</label>
+    <div className="shop-name-field">
+      <span className="shop-name-icon"><Icon name="shop" size={17} /></span>
+      <input id="shop-name" value={draftName} onChange={(event) => { setDraftName(event.target.value); setSaveMessage(''); setSaveError('') }} placeholder="Your business name" required disabled={isLoading || isSaving || !!loadError} />
+    </div>
+  </>
+  function openRecord({ kind, id }) {
+    if (kind === 'conversation') {
+      setActiveConversationId(id)
+      setActivePage('conversation')
+    } else setActivePage(kind === 'appointment' ? 'appointments' : 'leads', id)
+  }
+  function finishSetup() {
+    setDraftName(savedName)
+    setOnboarding(false)
+    setActivePage('insights')
+    setSaveError('')
+    setSaveMessage('')
+  }
+  if (onboarding) return <Onboarding shop={shop} busy={isLoading || isSaving} error={loadError || saveError || authError}
+    onSave={saveSettings} onAdd={(title,content) => addSource(csrfToken,title,content)} onDone={finishSetup} signOut={signOut}/>
+
 
   const [pageTitle, pageSubtitle] = pageHeadings[activePage]
   const reviewInProgress = Boolean(appointmentOffer) || handoffOpen || gapReviewOpen
 
   return (
     <div className="app-shell">
-      <Sidebar>
-        <a className="brand" href="#top" aria-label="ShopReply home">
-          <span className="brand-mark"><Icon name="shop" size={19} /></span>
-          <span>ShopReply</span>
-        </a>
-
-        <div className="workspace-switcher">
-          <span className="workspace-avatar" aria-hidden="true">{savedName.slice(0, 1).toUpperCase()}</span>
-          <span className="workspace-copy"><small>Workspace</small><strong>{savedName}</strong></span>
-        </div>
-
-        <nav className="side-nav" aria-label="Main navigation">
-          <span className="nav-label">Manage shop</span>
-          <a href="#setup" onClick={() => setActivePage('dashboard')} className={`nav-item ${activePage === 'dashboard' ? 'active' : ''}`}><span className="nav-icon"><Icon name="shop" /></span>Shop setup</a>
-          <a href="#preview" onClick={() => setActivePage('preview')} className={activePage === 'preview' ? 'nav-item active' : 'nav-item'}><span className="nav-icon"><Icon name="chat" /></span>Chat preview</a>
-          <a href="#knowledge-base" onClick={() => setActivePage('knowledge')} className={`nav-item ${activePage === 'knowledge' ? 'active' : ''}`}><span className="nav-icon"><Icon name="knowledge" /></span>Knowledge Base</a>
-          <a href="#knowledge-gaps" onClick={() => setActivePage('knowledgeGaps')} className={`nav-item ${activePage === 'knowledgeGaps' ? 'active' : ''}`}><span className="nav-icon"><Icon name="gaps" /></span>Knowledge Gaps</a>
-          <a href="#catalogue" onClick={() => setActivePage('catalogue')} className={`nav-item ${activePage === 'catalogue' ? 'active' : ''}`}><span className="nav-icon"><Icon name="catalogue" /></span>Catalogue</a>
-          <a href="#embed-widget" onClick={() => setActivePage('widget')} className={`nav-item ${activePage === 'widget' ? 'active' : ''}`}><span className="nav-icon"><Icon name="embed" /></span>Embed widget</a>
-          <span className="nav-label">Customers</span>
-          <a href="#leads" onClick={() => setActivePage('leads')} className={`nav-item ${['leads', 'conversation'].includes(activePage) ? 'active' : ''}`}><span className="nav-icon"><Icon name="leads" /></span>Leads</a>
-          <a href="#appointment-requests" onClick={() => setActivePage('appointments')} className={`nav-item ${activePage === 'appointments' ? 'active' : ''}`}><span className="nav-icon"><Icon name="calendar" /></span>Appointment requests</a>
-          <button type="button" onClick={() => setActivePage('insights')} className={`nav-item ${activePage === 'insights' ? 'active' : ''}`}><span className="nav-icon"><Icon name="insights" /></span>Insights</button>
-        </nav>
-
-        <nav className="mobile-page-nav" aria-label="Dashboard pages">
-          <button type="button" className={activePage === 'dashboard' ? 'active' : ''} onClick={() => setActivePage('dashboard')}><Icon name="shop" />Shop setup</button>
-          <button type="button" className={activePage === 'preview' ? 'active' : ''} onClick={() => setActivePage('preview')}><Icon name="chat" />Chat preview</button>
-          <button type="button" className={activePage === 'knowledge' ? 'active' : ''} onClick={() => setActivePage('knowledge')}><Icon name="knowledge" />Knowledge Base</button>
-          <button type="button" className={activePage === 'knowledgeGaps' ? 'active' : ''} onClick={() => setActivePage('knowledgeGaps')}><Icon name="gaps" />Knowledge Gaps</button>
-          <button type="button" className={activePage === 'catalogue' ? 'active' : ''} onClick={() => setActivePage('catalogue')}><Icon name="catalogue" />Catalogue</button>
-          <button type="button" className={activePage === 'widget' ? 'active' : ''} onClick={() => setActivePage('widget')}><Icon name="embed" />Embed widget</button>
-          <button type="button" className={['leads', 'conversation'].includes(activePage) ? 'active' : ''} onClick={() => setActivePage('leads')}><Icon name="leads" />Leads</button>
-          <button type="button" className={activePage === 'appointments' ? 'active' : ''} onClick={() => setActivePage('appointments')}><Icon name="calendar" />Appointments</button>
-          <button type="button" className={activePage === 'insights' ? 'active' : ''} onClick={() => setActivePage('insights')}><Icon name="insights" />Insights</button>
-        </nav>
-
-        <div className="sidebar-bottom">
-          <a className="sidebar-tip" href="#setup" onClick={() => setActivePage('dashboard')}><Icon name="plus" size={16} />Set up your FAQs</a>
-          <button className="profile-button" type="button" onClick={signOut} aria-label={`Sign out ${user.email}`}>
-            <span className="profile-avatar">{user.email.slice(0, 1).toUpperCase()}</span>
-            <span><strong>{user.email}</strong><small>Shop owner</small></span>
-            <span className="profile-more"><Icon name="logout" size={16} /> Sign out</span>
-          </button>
-        </div>
-      </Sidebar>
-
+      <OwnerNavbar name={savedName} csrfToken={csrfToken} email={user.email} activePage={activePage} go={setActivePage} signOut={signOut}
+        onOpen={openRecord} onActivity={setActivity} />
       <main className="main-content" id="top">
-        <header className="topbar">
-          <div className="breadcrumb"><span>Workspace</span><Icon name="chevron" size={14} /><strong>{pageTitle}</strong></div>
-          <div className={`topbar-right ${hasUnsavedChanges ? 'unsaved' : ''} ${loadError ? 'has-error' : ''}`}><span className="status-dot" /> {isLoading ? 'Loading shop data' : loadError ? 'Shop data unavailable' : hasUnsavedChanges ? 'Unsaved changes' : 'All changes saved'}</div>
-          <OwnerNotifications csrfToken={csrfToken} email={user.email} onOpen={({ kind, id }) => {
-            if (kind === 'conversation') {
-              setActiveConversationId(id)
-              setActivePage('conversation')
-              window.scrollTo(0, 0)
-            } else if (recordId === id) {
-              focusRecord(document.getElementById(`request-${id}`))
-            } else setActivePage(kind === 'appointment' ? 'appointments' : 'leads', id)
-          }} />
-          <ThemePicker />
-        </header>
-
-        <div className="page-content">
+        <div className="page-content" data-page={activePage} key={activePage}>
           <section className="page-heading">
+            {['insights','widget','dashboard'].includes(activePage) && <Sculpture className="page-art"/>}
             <div>
-              <h1 tabIndex={-1}>{pageTitle}</h1>
-              <p className="page-subtitle">{pageSubtitle}</p>
+              <h1 tabIndex={-1}>{activePage === 'insights' ? 'Welcome back' + (savedName ? ', ' + savedName : '') : pageTitle}</h1>
+              <p className="page-subtitle">{activePage === 'insights' ? 'All-time overview of your customer requests.' : pageSubtitle}</p>
             </div>
+            {activePage === 'insights' && <button className="save-button" onClick={() => setActivePage('knowledge','faq')}><Icon name="plus"/>Add FAQ</button>}
             {activePage === 'dashboard' && <div className="form-footer">
-              <span className={`save-feedback ${saveMessage ? 'visible' : ''}`} aria-live="polite"><Icon name="check" size={15} />{saveMessage}</span>
-              <button className="save-button" type="submit" form="shop-details" disabled={isLoading || isSaving}>{isSaving ? 'Saving…' : 'Save changes'} <span>→</span></button>
+              <span className={`save-feedback ${saveMessage && saveMessage !== 'FAQs saved' ? 'visible' : ''}`} aria-live="polite"><Icon name="check" size={15} />{saveMessage}</span>
+              <button className="save-button" type="submit" form="shop-details" disabled={isLoading || isSaving || !!loadError}>{isSaving ? 'Saving…' : 'Save changes'} <span>→</span></button>
             </div>}
           </section>
 
           {authError && <div className="api-alert" role="alert">{authError}</div>}
-          {activePage === 'dashboard' && (loadError || saveError) && <div className="api-alert" role="alert">{[loadError, saveError].filter(Boolean).join(' ')}</div>}
-          {activePage === 'dashboard' && !isLoading && !loadError && <ShopWarnings savedFaqs={savedFaqs} />}
 
-          {activePage === 'insights' ? <InsightsPage /> : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken} /> : activePage === 'catalogue' ? <CataloguePage csrfToken={csrfToken} /> : activePage === 'knowledge' ? <KnowledgeBasePage recordId={recordId} csrfToken={csrfToken} /> : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken} /> : activePage === 'leads' ? <LeadsPage key={recordId} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }} /> : activePage === 'conversation' ? <OwnerConversationPage onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')} /> : activePage === 'appointments' ? <AppointmentRequestsPage key={recordId} recordId={recordId} csrfToken={csrfToken} /> : activePage === 'dashboard' ? (
-            <section className="setup-panel" id="setup" aria-labelledby="setup-title">
-              <div className="section-heading shop-identity">
-                <span className="brand-mark" aria-hidden="true"><Icon name="shop" size={25} /></span>
-                <div><h2 id="setup-title">{draftName.trim() || 'Your shop'}</h2><p>Shop details</p></div>
-              </div>
-
-              <form id="shop-details" onSubmit={saveSettings}>
-                <label className="field-label" htmlFor="shop-name">Shop name</label>
-                <div className="shop-name-field">
-                  <span className="shop-name-icon"><Icon name="shop" size={17} /></span>
-                  <input id="shop-name" value={draftName} onChange={(event) => { setDraftName(event.target.value); setSaveMessage(''); setSaveError('') }} placeholder="Your business name" required disabled={isLoading} />
-                </div>
-
-                <div className="faq-heading">
-                  <div><h3>Frequently asked questions</h3></div>
-                </div>
-
-                <div className="faq-list">
-                  {draftFaqs.map((faq, index) => (
-                    <fieldset className="faq-card" key={index}>
-                      <legend>Question {index + 1}</legend>
-                      <label className="visually-hidden" htmlFor={`question-${index}`}>Question {index + 1}</label>
-                      <input id={`question-${index}`} className="faq-question" value={faq.question} onChange={(event) => updateFaq(index, 'question', event.target.value)} placeholder="Type a customer question" disabled={isLoading} />
-                      <label className="visually-hidden" htmlFor={`answer-${index}`}>Answer {index + 1}</label>
-                      <textarea id={`answer-${index}`} value={faq.answer} onChange={(event) => updateFaq(index, 'answer', event.target.value)} placeholder="Write a helpful answer..." rows="2" disabled={isLoading} />
-                      <span className="character-count">{faq.answer.length} characters</span>
-                    </fieldset>
-                  ))}
-                </div>
+          {loadError && <div className="api-alert" role="alert">{loadError}</div>}
+          {activePage === 'dashboard' && saveError && <div className="api-alert" role="alert">{saveError}</div>}
+          {['dashboard','knowledge'].includes(activePage) && !isLoading && !loadError && <ShopWarnings savedFaqs={savedFaqs}/>}
+          {activePage === 'insights' ? <InsightsPage go={setActivePage} activity={activity} onOpen={openRecord}/>
+          : activePage === 'knowledgeGaps' ? <KnowledgeGapsPage csrfToken={csrfToken}/>
+          : activePage === 'catalogue' ? <CataloguePage create={recordId === 'new'} csrfToken={csrfToken}/>
+          : activePage === 'knowledge' ? <KnowledgeBasePage key={recordId} recordId={recordId} csrfToken={csrfToken}
+              savedFaqs={savedFaqs} go={setActivePage} unavailable={isLoading || !!loadError}
+              editor={close => <FaqEditor savedFaqs={savedFaqs} limit={faqLimit} isSaving={isSaving} saveError={saveError}
+                clearError={() => setSaveError('')} saveSettings={saveSettings} close={close}/>}
+              resetFaqs={() => setSaveError('')}/>
+          : activePage === 'widget' ? <EmbedWidgetPage csrfToken={csrfToken}/>
+          : activePage === 'leads' ? <LeadsPage key={revision} recordId={recordId} csrfToken={csrfToken} onOpenConversation={(id) => { setActiveConversationId(id); setActivePage('conversation') }}/>
+          : activePage === 'conversation' ? <OwnerConversationPage onReview={id => setActivePage('knowledge', id)} key={activeConversationId} conversationId={activeConversationId} csrfToken={csrfToken} onBack={() => setActivePage('leads')}/>
+          : activePage === 'appointments' ? <AppointmentRequestsPage key={revision} recordId={recordId} csrfToken={csrfToken}/>
+          : activePage === 'dashboard' ? (
+            <div className="settings">
+              <form className="setup-panel" id="shop-details" onSubmit={saveSettings}>
+                {shop}
+                {hasUnsavedChanges && <p className="widget-note">Unsaved changes</p>}
+                <button type="button" onClick={() => setActivePage('knowledge')}>Manage FAQs <Icon name="chevron"/></button>
               </form>
-            </section>
+              <section className="panel"><h2>Owner account</h2><p>{user.email}</p><h3>Appearance</h3><ThemePicker/></section>
+            </div>
           ) : (
             <section className="preview-panel" id="preview" aria-labelledby="preview-title">
               <div className="preview-heading">
@@ -1329,18 +1352,18 @@ function App() {
 
               <div className="chat-widget" aria-label="Customer chat preview">
                 <div className="chat-header">
-                  <div className="bot-avatar"><Icon name="chat" size={17} /></div>
+                  <div className="bot-avatar"><Logo/></div>
                   <div className="bot-name"><strong>{savedName || 'Your shop'}</strong><span><i /> We’re here to help</span></div>
                   {messages.length > 1 && <button className="new-chat" type="button" disabled={isTyping || reviewInProgress} onClick={startPreviewChat}>New chat</button>}
                 </div>
                 <ChatMessages className="chat-messages" messages={messages} pending={isTyping}>
                   {messages.map((message, index) => (
                     <div className={`message-row ${message.role}`} key={`${index}-${message.role}`}>
-                      {message.role === 'assistant' && <span className="message-avatar"><Icon name="chat" size={12} /></span>}
+                      {message.role === 'assistant' && <span className="message-avatar"><Logo/></span>}
                       {message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <div className="message-bubble" lang={message.language}>{message.text}</div>}
                     </div>
                   ))}
-                  {isTyping && <div className="message-row assistant"><span className="message-avatar"><Icon name="chat" size={12} /></span><div className="message-bubble typing"><i /><i /><i /></div></div>}
+                  {isTyping && <div className="message-row assistant"><span className="message-avatar"><Logo/></span><div className="message-bubble typing"><i /><i /><i /></div></div>}
                 </ChatMessages>
                 <div className="suggested-questions"><span>Try asking</span><div className="suggestion-list"><button type="button" disabled={reviewInProgress || isTyping} onClick={event => sendQuestion(event, 'Show me the catalogue')}>Show catalogue</button>{savedFaqs.filter((faq) => faq.question).slice(0, 2).map((faq, index) => <button type="button" key={`${index}-${faq.question}`} disabled={reviewInProgress} onClick={(event) => sendQuestion(event, faq.question)}>{faq.question}</button>)}</div></div>
                 <form className="chat-input" onSubmit={sendQuestion}>
@@ -1352,7 +1375,7 @@ function App() {
             </section>
           )}
 
-          <footer className="page-footer"><span>© 2025 ShopReply</span></footer>
+          <footer className="page-footer"><span>© {copyrightYear} ShopReply</span></footer>
         </div>
       </main>
     </div>

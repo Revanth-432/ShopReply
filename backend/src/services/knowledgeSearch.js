@@ -1,5 +1,7 @@
 import { answerKey, lookupFact } from './businessFacts.js'
 import { localSemanticAnswer } from './localSearch.js'
+import { lexicalRank, sourceBlocks } from './passages.js'
+export { sourceBlocks }
 
 export const noKnowledgeAnswer = 'I don’t have that information yet.'
 
@@ -11,10 +13,8 @@ const ignoredWords = new Set([
   'much', 'many', 'service', 'cost', 'price', 'prices', 'tell', 'about',
 ])
 const maxQuestionLength = 500
-const maxFaqCandidates = 3
+const maxSemanticCandidates = 15
 const maxSourceCandidates = 12
-const maxSourcesToScan = 24
-const maxExcerptLength = 420
 
 function reportDiagnostic(requestId, outcome, details = {}) {
   if (process.env.NODE_ENV === 'production') return
@@ -40,7 +40,7 @@ function modelSettings() {
 }
 
 function terms(value) {
-  return [...new Set((String(value).toLocaleLowerCase().match(/[\p{L}\p{N}₹]+/gu) || [])
+  return [...new Set((String(value).toLocaleLowerCase().match(/[\p{L}\p{M}\p{N}₹]+/gu) || [])
     .map((word) => word.length > 4 && word.endsWith('s') ? word.slice(0, -1) : word)
     .filter((word) => word.length >= 3 && !ignoredWords.has(word)))]
 }
@@ -56,67 +56,23 @@ function knowledgeTerms(value) {
     .replace(/\bparking\s+(?:facilit(?:y|ies)|options?|spaces?|spots?|lots?|area|location)\b/gi, 'parking'))
 }
 
-function excerpt(text, matchingTerms, limit = maxExcerptLength) {
-  const cleanText = text.trim()
-  if (cleanText.length <= limit) return cleanText
-  const lowerText = cleanText.toLocaleLowerCase()
-  const firstMatch = matchingTerms
-    .map((word) => lowerText.indexOf(word))
-    .filter((index) => index >= 0)
-    .sort((a, b) => a - b)[0] ?? 0
-  const start = Math.max(0, Math.min(firstMatch - Math.floor(limit / 3), cleanText.length - limit))
-  const end = Math.min(cleanText.length, start + limit)
-  return `${start > 0 ? '…' : ''}${cleanText.slice(start, end).trim()}${end < cleanText.length ? '…' : ''}`
-}
-
-export function sourceBlocks(content) {
-  const sentences = String(content || '').split(/(?:\r?\n)+|(?<=[.!?])\s+/u).map((part) => part.trim()).filter(Boolean)
-  const result = []
-  for (const sentence of sentences) {
-    let remaining = sentence
-    while (remaining.length > maxExcerptLength) {
-      let splitAt = remaining.lastIndexOf(' ', maxExcerptLength)
-      if (splitAt < Math.floor(maxExcerptLength / 2)) splitAt = maxExcerptLength
-      result.push(remaining.slice(0, splitAt).trim())
-      remaining = remaining.slice(splitAt).trim()
-    }
-    if (remaining) result.push(remaining)
-  }
-  return result
-}
-
-export function buildSemanticCandidates(shop) {
-  const candidates = []
-  for (const [index, faq] of (shop.faqs || []).slice(0, maxFaqCandidates).entries()) {
-    candidates.push({
-      id: `faq-${index + 1}`,
-      kind: 'faq',
-      text: `${faq.question}\n${faq.answer}`.slice(0, 600),
-      answer: faq.answer,
-    })
-  }
-
-  const sources = [...(shop.knowledgeSources || [])]
-    .filter(source => !source.fromReply)
-    .slice(-maxSourcesToScan)
-    .reverse()
-  let sourceCandidateCount = 0
-  for (const [sourceIndex, source] of sources.entries()) {
-    const blocks = sourceBlocks(source.content).slice(0, 2)
-    for (const [blockIndex, block] of blocks.entries()) {
-      if (sourceCandidateCount >= maxSourceCandidates) break
-      candidates.push({
-        id: `source-${sourceIndex + 1}-${blockIndex + 1}`,
-        kind: 'source',
-        title: source.title,
-        text: `${source.title}\n${excerpt(block, [])}`.slice(0, 560),
-        answer: block,
+export function buildSemanticCandidates(shop, question = '') {
+  const passages = []
+  for (const [i, source] of [...(shop.knowledgeSources || [])].reverse().entries()) {
+    if (source.fromReply) continue
+    for (const [j, block] of sourceBlocks(source.content).entries()) {
+      passages.push({
+        id: 'source-' + (i+1) + '-' + (j+1), kind: 'source', title: source.title,
+        text: (source.title + '\n' + block).slice(0, 600), answer: block,
       })
-      sourceCandidateCount += 1
     }
-    if (sourceCandidateCount >= maxSourceCandidates) break
   }
-  return candidates
+  const best = lexicalRank(question, passages).slice(0, maxSourceCandidates).map(r => r.entry)
+  const faqs = (shop.faqs || []).map((faq, index) => ({
+    id: 'faq-' + (index+1), kind: 'faq',
+    text: (faq.question + '\n' + faq.answer).slice(0, 600), answer: faq.answer,
+  }))
+  return lexicalRank(question, faqs).slice(0, maxSemanticCandidates - best.length).map(r => r.entry).concat(best)
 }
 
 async function requestCandidateId(question, candidates, context = {}) {
@@ -368,8 +324,9 @@ function topicAnswer(question, publishedFaqs, policy) {
   return answers.size === 1 ? answers.values().next().value : null
 }
 
-async function searchLocally(question, faqs, sources, policy) {
+async function searchLocally(question, faqs, sources, policy, scope) {
   const matches = searchSources(question, sources, policy)
+  if (matches.size > 1 && scope.trace) scope.trace.conflict = true
   if (matches.size) return matches.size === 1 ? matches.values().next().value : null
   // Similarity alone cannot establish a price, a qualified policy, or the
   // availability of a specific service that merely resembles a listed one.
@@ -404,7 +361,7 @@ async function searchLocally(question, faqs, sources, policy) {
       add(block, title ? `${title}: ${block}` : block)
     }
   }
-  return localSemanticAnswer(question, candidates)
+  return localSemanticAnswer(question, candidates, scope)
 }
 
 // Treat a complete list of Q/A pairs as FAQs. Mixed notes keep the usual
@@ -426,27 +383,46 @@ function withQuestionLists(faqs, sources) {
   return { questions, notes }
 }
 
-function publishedLookup(question, faqs, sources) {
-  const { questions, notes } = withQuestionLists(faqs, publishedOnly(sources))
+// One evidence policy for drafts, approved sources and the agent's read tool.
+// A recognized but ambiguous fact must stop here, before any model fallback.
+function lookup(question, faqs, sources, scope = {}) {
+  const { questions, notes } = withQuestionLists(faqs, sources)
   const query = expandChat(question)
   const policy = policyMatcher(query)
   const direct = directAnswer(query, questions, policy)
-  if (direct) return { answer: direct === noKnowledgeAnswer ? null : direct }
+  if (direct) return { answer: direct === noKnowledgeAnswer ? null : direct, path: 'direct' }
   const fact = lookupFact(query, questions, notes, sourceBlocks)
-  if (fact !== undefined) return { answer: fact }
-  const faq = topicAnswer(query, questions, policy)
-  if (faq) return { answer: faq }
+  if (fact !== undefined) return { answer: fact, path: 'fact' }
+  if (!scope.customSelector) {
+    const faq = topicAnswer(query, questions, policy)
+    if (faq) return { answer: faq, path: 'faq' }
+  }
   return { query, questions, notes, policy }
 }
 
+async function retrieve(question, faqs, sources, scope) {
+  const result = lookup(question, faqs, sources, scope)
+  const trace = scope.trace || {}
+  if ('answer' in result) {
+    trace.retrieval = result.path
+    return result.answer
+  }
+  const { query, questions, notes, policy } = result
+  const answer = scope.customSelector
+    ? findKnowledgeAnswer(query, notes, policy)
+    : await searchLocally(query, questions, notes, policy, scope)
+  trace.retrieval = trace.candidates ? 'vector' : 'passage'
+  if (answer || trace.conflict || trace.incomplete || !scope.select) return answer
+  return scope.select()
+}
+
 export function publishedTextAnswer(question, faqs, sources) {
-  const result = publishedLookup(question, faqs, sources)
+  const result = lookup(question, faqs, publishedOnly(sources))
   return 'answer' in result ? result.answer : findKnowledgeAnswer(result.query, result.notes, result.policy)
 }
 
-export async function answerFromPublishedShop(question, faqs = [], sources = []) {
-  const result = publishedLookup(question, faqs, sources)
-  return 'answer' in result ? result.answer : searchLocally(result.query, result.questions, result.notes, result.policy)
+export async function answerFromPublishedShop(question, faqs = [], sources = [], scope = {}) {
+  return retrieve(question, faqs, publishedOnly(sources), scope)
 }
 
 export async function semanticAnswer(question, shop, chooseCandidate = requestCandidateId, requestId) {
@@ -454,7 +430,7 @@ export async function semanticAnswer(question, shop, chooseCandidate = requestCa
     reportDiagnostic(requestId, 'skipped', { reason: 'question_too_long' })
     return null
   }
-  const candidates = buildSemanticCandidates(shop)
+  const candidates = buildSemanticCandidates(shop, question)
   if (!candidates.length) {
     reportDiagnostic(requestId, 'skipped', { reason: 'no_candidates' })
     return null
@@ -495,31 +471,21 @@ export async function semanticAnswer(question, shop, chooseCandidate = requestCa
   return selected.kind === 'faq' ? selected.answer : `${selected.title}: ${selected.answer}`
 }
 
-export async function answerFromShop(question, shop, chooseCandidate = requestCandidateId, requestId) {
-  question = expandChat(question)
-  const policy = policyMatcher(question)
+export async function answerFromShop(question, shop, chooseCandidate = requestCandidateId, requestId, trace = {}) {
   const notes = (shop.knowledgeSources || []).filter(source => !source.fromReply)
   const replies = (shop.knowledgeSources || []).filter(source => source.fromReply)
     .map(source => ({ question: source.title, answer: source.content, fromReply: true }))
-  const { questions: faqs, notes: sources } = withQuestionLists([...(shop.faqs || []), ...replies], notes)
-  const direct = directAnswer(question, faqs, policy)
-  if (direct) {
-    reportDiagnostic(requestId, 'skipped', { reason: 'direct_answer' })
-    return direct
-  }
-
-  const fact = lookupFact(question, faqs, sources, sourceBlocks)
-  if (fact !== undefined) return fact || noKnowledgeAnswer
-
-  const localAnswer = chooseCandidate === requestCandidateId
-    ? await searchLocally(question, faqs, sources, policy)
-    : findKnowledgeAnswer(question, sources, policy)
-  if (localAnswer) {
-    reportDiagnostic(requestId, 'skipped', { reason: 'local_match' })
-    return localAnswer
-  }
-
-  if (chooseCandidate === requestCandidateId && !modelSettings().apiKey) return noKnowledgeAnswer
-  const semantic = await semanticAnswer(question, shop, chooseCandidate, requestId)
-  return semantic || noKnowledgeAnswer
+  const injected = chooseCandidate !== requestCandidateId
+  const answer = await retrieve(question, [...(shop.faqs || []), ...replies], notes, {
+    shopId: shop._id, visibility: 'draft', trace, customSelector: injected,
+    select: async () => {
+      if (!injected && !modelSettings().apiKey) return null
+      trace.retrieval = 'selector'
+      return semanticAnswer(question, shop, chooseCandidate, requestId)
+    },
+  })
+  if (trace.retrieval !== 'selector') reportDiagnostic(requestId, 'skipped', {
+    reason: trace.retrieval === 'direct' ? 'direct_answer' : 'local_match',
+  })
+  return answer || noKnowledgeAnswer
 }

@@ -1,6 +1,9 @@
 import { ownerFetch as fetch } from './ownerFetch.js'
 import { useEffect, useState } from 'react'
 
+import { Drawer, Loading, Tile } from './Interface.jsx'
+import { catalogueView } from './board.js'
+
 const emptyItem = { name: '', type: 'product', description: '', price: '', customerVisible: false }
 
 function formatPrice(pricePaise) {
@@ -14,7 +17,17 @@ async function catalogueRequest(path, options) {
   return payload
 }
 
-export default function CataloguePage({ csrfToken }) {
+export default function CataloguePage({ csrfToken, create }) {
+  const [show, setShow] = useState(create)
+  const [search, setSearch] = useState('')
+  const [visibility, filter] = useState('')
+  const [sort, setSort] = useState('')
+  const [type, setType] = useState('')
+  function display(value) {
+    setType(value)
+    setSearch('')
+    filter('')
+  }
   const [items, setItems] = useState([])
   const [draft, setDraft] = useState(emptyItem)
   const [editingId, setEditingId] = useState(null)
@@ -37,6 +50,7 @@ export default function CataloguePage({ csrfToken }) {
   }
 
   function resetDraft() {
+    setShow(false)
     setDraft(emptyItem)
     setEditingId(null)
   }
@@ -66,7 +80,10 @@ export default function CataloguePage({ csrfToken }) {
     event.preventDefault()
     if (loading || busy) return
     const saved = await save(editingId ? `/${editingId}` : '', editingId ? 'PATCH' : 'POST', draft, editingId ? 'Item updated.' : draft.customerVisible ? 'Item added to customer chat.' : 'Item saved as a draft.')
-    if (saved) resetDraft()
+    if (saved) {
+      display('')
+      resetDraft()
+    }
   }
 
   async function remove(item) {
@@ -91,12 +108,25 @@ export default function CataloguePage({ csrfToken }) {
     setDraft({ name, type, description, price: String(pricePaise / 100) })
     setNotice('')
     setError('')
-    document.getElementById('catalogue-name')?.focus()
+    setShow(true)
   }
 
+  const visible = catalogueView(items,type,visibility,search,sort)
   return (
-    <section className="setup-panel catalogue-panel" aria-labelledby="catalogue-title">
-      <div className="section-heading"><div><h2 id="catalogue-title">{editingId ? 'Edit catalogue item' : 'Add catalogue item'}</h2><p>Drafts are hidden. Private agent only makes an item available in the opt-in preview. Customer chat also shows it to visitors. Changes to visible items go live when you save.</p></div></div>
+    <section className="catalogue-panel" aria-label="Catalogue">
+      <div className="tiles">
+        <Tile icon="plus" title="Add item" action="Create item" disabled={busy || loading} onClick={() => { setError(''); setShow(true) }}>Add product or service.</Tile>
+        {['product','service'].map(kind => {
+          const list = items.filter(item => item.type === kind)
+          const name = kind === 'product' ? 'Products' : 'Services'
+          return <Tile icon={kind === 'product' ? 'catalogue' : 'shop'} title={name}
+            key={kind} aria-pressed={type === kind} action={'View '+name.toLowerCase()} onClick={() => display(kind)}>
+            {loading ? 'Loading…' : list.length+' total · '+list.filter(item => item.customerVisible).length+' in customer chat'}
+          </Tile>
+        })}
+      </div>
+      {show && <Drawer title={editingId ? 'Edit catalogue item' : 'Add catalogue item'} onClose={resetDraft} busy={busy}>
+      <p>Drafts are hidden. Private agent only is for owner previews. Customer chat makes items public. Changes to visible items go live when saved.</p>
       {error && <div className="api-alert" role="alert">{error}</div>}
       <form className="knowledge-form catalogue-form" onSubmit={submit}>
         <label>Name<input id="catalogue-name" required maxLength={120} value={draft.name} onChange={(event) => change('name', event.target.value)} disabled={busy} /></label>
@@ -106,14 +136,30 @@ export default function CataloguePage({ csrfToken }) {
         <div className="knowledge-source-actions">
           {!editingId && <label className="catalogue-publish"><input type="checkbox" checked={draft.customerVisible} disabled={busy} onChange={event => change('customerVisible', event.target.checked)} /> Show in customer chat</label>}
           <button className="save-button" type="submit" disabled={loading || busy}>{editingId ? 'Save changes' : 'Add item'}</button>
-          {editingId && <button className="lead-conversation-link" type="button" onClick={resetDraft} disabled={busy}>Cancel edit</button>}
+          <button className="lead-conversation-link" type="button" onClick={resetDraft} disabled={busy}>Cancel</button>
         </div>
       </form>
+
+      </Drawer>}
+      {!show && error && <div className="api-alert" role="alert">{error}</div>}
+      <section className="panel">
+        <div className="row"><h2>{type ? type === 'service' ? 'Services' : 'Products' : 'All items'} · {visible.length}</h2>
+          {type && <button onClick={() => display('')}>View all</button>}</div>
+        <div className="filters">
+          <input type="search" placeholder="Search catalogue" aria-label="Search catalogue" value={search} onChange={e => setSearch(e.target.value)}/>
+          <select aria-label="Visibility filter" value={visibility} onChange={e => filter(e.target.value)}>
+            <option value="">All visibility</option><option value="draft">Draft</option><option value="agent">Private agent only</option><option value="customers">Customer chat</option>
+          </select>
+          <select aria-label="Price order" value={sort} onChange={e => setSort(e.target.value)}>
+            <option value="">Default order</option><option value="1">Lowest price</option><option value="-1">Highest price</option>
+          </select>
+        </div>
+        <p className="widget-note">Drafts are hidden. Private agent only is for your preview. Customer chat makes an item public.</p>
       <p className="knowledge-empty" role="status">{notice}</p>
-      {loading ? <p className="knowledge-empty">Loading catalogue…</p> : items.length === 0 ? <p className="knowledge-empty">No catalogue items yet.</p> : (
-        <div className="leads-list">{items.map((item) => (
+      {loading ? <Loading label="Loading catalogue"/> : visible.length === 0 ? <p className="knowledge-empty">No items to show.</p> : (
+        <div className="leads-list">{visible.map((item) => (
           <article className="knowledge-source" key={item.id}>
-            <div className="knowledge-source-heading"><div><h4>{item.name}</h4><p className="widget-note">{item.type === 'service' ? 'Service' : 'Product'} · {formatPrice(item.pricePaise)}</p></div><span className="status" data-status={item.published ? 'Published' : 'Unpublished'}>{item.customerVisible ? 'Customer chat' : item.published ? 'Agent only' : 'Draft'}</span></div>
+            <div className="knowledge-source-heading"><div><h4>{item.name}</h4><p className="widget-note">{item.type === 'service' ? 'Service' : 'Product'} · <strong className="item-price">{formatPrice(item.pricePaise)}</strong></p></div><span className="status" data-status={item.published ? 'Published' : 'Unpublished'}>{item.customerVisible ? 'Customer chat' : item.published ? 'Agent only' : 'Draft'}</span></div>
             <p>{item.description}</p>
             <div className="knowledge-source-actions">
               <button className="lead-conversation-link" type="button" onClick={() => edit(item)} disabled={busy}>Edit</button>
@@ -136,6 +182,7 @@ export default function CataloguePage({ csrfToken }) {
           </article>
         ))}</div>
       )}
+      </section>
     </section>
   )
 }

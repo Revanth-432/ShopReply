@@ -43,6 +43,7 @@ export default function Widget({ widgetId }) {
   const [appointmentDate, setAppointmentDate] = useState('')
   const [appointmentTime, setAppointmentTime] = useState('')
   const [appointmentSlot, setAppointmentSlot] = useState('')
+  const suggestedSlot = useRef('')
   const [availableSlots, setAvailableSlots] = useState([])
   const [slotsLoading, setSlotsLoading] = useState(false)
   const [appointmentName, setAppointmentName] = useState('')
@@ -104,7 +105,14 @@ export default function Widget({ widgetId }) {
         const response = await fetch(`/api/public/widgets/${widgetId}/availability?date=${encodeURIComponent(appointmentDate)}`, { credentials: 'omit', signal: controller.signal })
         const payload = await response.json().catch(() => ({}))
         if (!response.ok) throw new Error(payload.error || 'Could not load available times.')
-        setAvailableSlots(payload.slots || [])
+        const slots = payload.slots || []
+        setAvailableSlots(slots)
+        if (suggestedSlot.current) {
+          const match = slots.find(slot => slot.slotStart === suggestedSlot.current)
+          suggestedSlot.current = ''
+          setAppointmentSlot(match?.slotStart || '')
+          if (!match) setAppointmentError('That time is no longer available. Pick another time.')
+        }
       } catch (slotError) {
         if (slotError.name !== 'AbortError') setAppointmentError(slotError.message)
       } finally {
@@ -146,8 +154,18 @@ export default function Widget({ widgetId }) {
         : `I couldn’t confirm that from ${payload.shopName}’s information. Try asking about a specific service or policy.`
       setMessages((current) => [...current, {
         role: 'assistant', requestedService: payload.requestedService, catalogue: payload.catalogue, text: missing && !payload.unanswered ? fallback : payload.answer,
-        ...(missing && canAsk ? { handoffQuestion: payload.handoffQuestion || submitted } : {}),
+        ...((missing || payload.handoffOffered) && canAsk ? { handoffQuestion: payload.handoffQuestion || submitted } : {}),
       }])
+      const offer = payload.appointmentOffer
+      if (offer && appointmentEnabled && appointmentAvailability && !showAppointmentForm &&
+          offer.service === availabilityServiceName && offer.timezone === shopTimezone) {
+        setAppointmentDate(offer.date)
+        suggestedSlot.current = offer.slotStart
+        setAppointmentSlot('')
+        setAppointmentConsent(false)
+        setStatusLink('')
+        setShowAppointmentForm(true)
+      }
     } catch (sendError) {
       if (sendError.message.includes('unavailable')) setUnavailable(true)
       setError(sendError.message)
@@ -256,7 +274,7 @@ export default function Widget({ widgetId }) {
           <ChatMessages className="public-chat-messages" messages={messages} pending={isSending}>
             {isLoading && <p className="public-chat-state">Loading chat…</p>}
             {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}>{message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <p>{message.text}</p>}{callbackEnabled && message.handoffQuestion && !conversation && !showCallbackForm && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
-            {isSending && <div className="public-message assistant"><p>Thinking…</p></div>}
+            {isSending && <div className="public-message assistant"><p className="reply-wait" role="status"><span className="visually-hidden">Thinking…</span><i/><i/><i/></p></div>}
           </ChatMessages>
           {callbackEnabled && <div className="public-callback-area">
             {callbackState && <p className="public-callback-success" role="status">{callbackState}</p>}
@@ -294,7 +312,7 @@ export default function Widget({ widgetId }) {
             <button type="submit" disabled={!question.trim() || isLoading || isSending} aria-label="Send question">Send</button>
           </form>
         </>}
-        <footer className="public-chat-footer">POWERED BY <strong>shopreply</strong></footer>
+        <footer className="public-chat-footer">Powered by <strong>ShopReply</strong></footer>
       </section>
     </main>
   )

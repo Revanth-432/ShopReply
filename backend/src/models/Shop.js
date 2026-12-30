@@ -1,5 +1,11 @@
 import mongoose from 'mongoose'
 
+// Read at validation time so server.js has already loaded the environment.
+export function faqLimit() {
+  const value = Number(process.env.SHOPREPLY_MAX_FAQS)
+  return Number.isSafeInteger(value) && value > 0 ? value : 100
+}
+
 const faqSchema = new mongoose.Schema({
   question: { type: String, required: true, trim: true },
   answer: { type: String, required: true, trim: true },
@@ -109,8 +115,8 @@ const shopSchema = new mongoose.Schema({
     type: [faqSchema],
     default: [],
     validate: {
-      validator: (faqs) => faqs.length <= 3,
-      message: 'A shop can have no more than three FAQ pairs.',
+      validator: (faqs) => faqs.length <= faqLimit(),
+      message: 'This shop exceeds the configured FAQ safety limit.',
     },
   },
   knowledgeSources: {

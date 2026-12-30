@@ -1,0 +1,168 @@
+/* Motion workspace. Reuse the exhibition type, materials and rhythm at task scale. */
+.sculpture { display:block;object-fit:contain;width:100%;height:auto;pointer-events:none;user-select:none }
+.onboard {width:min(1080px,100% - 2 * var(--gutter));padding-top:26px}
+.onboard .sr-wordmark,.sr-auth .sr-wordmark {font:700 25px var(--display);letter-spacing:-.07em;color:var(--title)}
+.onboard ol {margin:clamp(28px,5vh,64px) 0;gap:10px}
+.onboard ol li {font-size:14px;border-width:2px;transition:color .2s,border-color .2s}
+.onboard ol [aria-current] {font-weight:bold}
+.onboard h1,.app-shell .page-heading h1 {font:700 clamp(42px,4.1vw,68px)/1.02 var(--display);letter-spacing:-.068em;color:var(--title);text-wrap:balance}
+.onboard .plans {margin:22px auto}
+.onboard .plans article {position:relative;border-radius:var(--panel-radius);overflow:clip}
+.plans .sculpture {width:32%;position:absolute;right:-1%;top:-2%;transition:transform .42s var(--ease)}
+.plans article:hover .sculpture,.plans article:focus-within .sculpture {transform:translateY(4px) rotate(-7deg)}
+.plans article h3,.plans article p {max-width:70%}
+.onboard .plans h3 {font-size:30px}
+.onboard .plans .price strong {font-size:44px;letter-spacing:-.06em}
+.setup-step {position:relative;animation:sr-route .32s var(--ease)}
+.step-art {position:absolute;width:29%;right:1%;top:16px;animation:sr-route .45s var(--ease)}
+.setup-step>.panel {width:68%;background:none;border:0;box-shadow:none;padding:0}
+.setup-step .domain {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.domain button {justify-content:flex-start;min-height:52px;font-size:15px;gap:13px;text-align:left}
+.domain button[aria-pressed=true] {border-color:var(--link)}
+.setup-step .row {display:flex;justify-content:space-between;flex-wrap:wrap}
+.setup-step .optional {margin:22px 0}
+.setup-step .optional label {display:grid;gap:6px}
+.setup-step .shop-identity {margin:26px 0 18px}
+.landing-details .steps,.landing-details .feature,.landing-details .agents-grid {display:grid;grid-template-columns:1fr;gap:18px;margin:20px 0}
+.landing-details .sr-demo,.landing-details .sr-stage {max-width:100%}
+.landing-details .steps article {padding:18px 0}
+.landing-details .agents-grid article {padding:18px}
+.landing-details .chapter {padding-block:20px}
+.landing-details .chapter h2 {font-size:34px;margin:10px 0}
+.landing-details .demo-alert {left:4px}
+.app-shell {min-height:100svh;background:var(--panel)}
+.app-shell .owner-header {background:var(--panel);border-bottom:1px solid var(--border)}
+.owner-header nav > a,.owner-header nav .menu>button {position:relative}
+.owner-header nav > a:after,.owner-header nav .menu>button:after {position:absolute;content:"";inset:auto 14px -5px;height:2px;transform:scaleX(0);background:var(--accent);transition:transform .2s var(--ease);transform-origin:left}
+.owner-header nav > a[aria-current]:after,.owner-header nav .selected>button:after {transform:scaleX(1)}
+.owner-header nav > a[aria-current],.owner-header nav .menu.selected>button {background:none}
+.owner-header .shop-link strong {font-size:20px;letter-spacing:-.05em}
+.owner-header .monogram {border-radius:8px}
+.owner-header .menu .popover,.app-shell .notification-panel[open] {border-radius:var(--panel-radius);box-shadow:0 10px 30px #21160d13}
+.owner-header .popover a,.owner-header nav .menu>button,.owner-actions>a {border-radius:var(--radius)}
+.owner-header .menu>button svg {transition:transform .19s var(--ease)}
+.app-shell .main-content {background:var(--panel)}
+.app-shell .page-content {width:min(100%,1430px);padding-top:clamp(42px,5.8vh,82px);animation:sr-route var(--route) var(--ease)}
+.app-shell .page-content:has(#preview,.settings),.app-shell .page-content:has(#embed-widget){max-width:1160px}
+.app-shell .page-heading {margin:0 0 clamp(28px,4.5vh,52px);position:relative;align-items:center}
+.app-shell .page-heading>div:first-of-type {min-width:0;flex:1}
+.app-shell .page-heading h1 {max-width:28ch;overflow-wrap:anywhere}
+.app-shell .page-subtitle {font-size:16px;margin:12px 0 0;line-height:1.45;color:var(--secondary)}
+.page-art {width:clamp(110px,11vw,178px);order:1;margin-block:-22px;transform:rotate(-12deg)}
+.page-heading .save-button,.page-heading .form-footer {order:2}
+.app-shell .panel,.app-shell .tile,.app-shell .setup-panel,.app-shell .preview-panel,.app-shell .owner-summary {box-shadow:none;border-radius:var(--panel-radius)}
+.app-shell .save-button,.sheet .save-button,.onboard .save-button {border-radius:var(--radius);min-height:44px;gap:12px}
+.app-shell h2 {font-size:clamp(21px,1.7vw,27px);letter-spacing:-.04em}
+.app-shell h3 {font-size:18px;margin-block:6px}
+.app-shell .skeleton {background:var(--canvas);animation:sr-wait 1.4s ease-in-out infinite}
+.overview .metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;background:var(--subtle);border-radius:var(--panel-radius);padding-block:22px}
+.overview .metrics button {background:none;flex-wrap:nowrap;border:0;padding:8px clamp(18px,2vw,34px);border-radius:0;align-items:start;color:var(--secondary);gap:14px}
+.overview .metrics .tile-icon {height:24px;width:24px;background:none;color:var(--link)}
+.overview .metrics button+button {border-left:1px solid var(--outline)}
+.overview .metrics button>span:nth-child(2) {order:0;flex:1;min-width:0}
+.overview .metrics strong {font:700 clamp(40px,3.65vw,64px)/1 var(--display);letter-spacing:-.065em;margin-top:15px;font-variant-numeric:tabular-nums}
+.overview .metrics button:hover {box-shadow:none;transform:none;color:var(--link)}
+.overview .metrics button>svg,.tile b svg {transition:transform .18s}
+.overview .metrics button:hover>svg,.tile:hover b svg {transform:translateX(3px)}
+.overview .actions {margin:16px 0 38px;gap:12px}
+.overview .actions button {border-radius:var(--radius)}
+.overview .panel:not(button),.app-shell .board-column,.app-shell .library,.catalogue-panel>.panel {border:none;border-top:1px solid var(--outline);border-radius:0;padding:24px 0}
+.overview .report-grid,.app-shell .board {gap:clamp(30px,4vw,68px)}
+.overview .report-grid .widget-note {margin-top:9px}
+.overview .empty-state,.activity .knowledge-empty,.app-shell .board-column .empty-state,.catalogue-panel .knowledge-empty {padding:26px 0 18px;color:var(--secondary)}
+.appointment-chart {width:148px;aspect-ratio:1;display:grid;place-items:center;position:relative}
+.appointment-chart svg,.appointment-chart b {grid-area:1 / 1}
+.appointment-chart b {font-size:32px;letter-spacing:-.05em}
+.appointment-chart svg {width:100%;transform:rotate(-90deg);stroke-width:11;fill:none;stroke:var(--chart)}
+.appointment-chart circle+circle {stroke:var(--accent);animation:sr-draw .72s var(--ease)}
+.appointment-chart span,.gap-bar:after {display:none;position:absolute;background:var(--charcoal);color:white;font-size:13px;white-space:nowrap;padding:6px 10px;border-radius:4px;z-index:1}
+.appointment-chart span {top:80%}
+.gap-bar {position:relative}
+.gap-bar:after {content:attr(data-tip);right:0;bottom:95%}
+.appointment-chart:is(:focus-visible,:hover) span,.gap-bar:is(:focus-visible,:hover):after {display:block}
+.overview .activity .row {padding:18px 4px;font-size:15px}
+.app-shell .tile {border-radius:var(--panel-radius);padding:clamp(18px,2.4vw,38px);background:var(--canvas);border:1px solid transparent;transition:border-color .19s,transform .2s,background-color .2s}
+.app-shell .tile strong {font-size:clamp(21px,1.75vw,29px);line-height:1.12;letter-spacing:-.045em;margin-top:22px}
+.app-shell .tile span:not(.tile-icon) {line-height:1.5;max-width:33ch}
+.app-shell .tile .tile-icon {border-radius:6px;background:var(--panel);color:var(--link);position:relative;transition:transform .22s var(--ease)}
+[data-page=knowledge] .tile-icon {box-shadow:0 2px 0 var(--outline),0 5px 0 var(--panel),0 6px 0 var(--outline);transform:rotate(-6deg)}
+.app-shell .tile:hover .tile-icon {transform:translateY(-3px) rotate(0)}
+.tile[data-icon=plus] svg {transition:transform .25s}
+.tile[data-icon=plus]:hover .tile-icon svg {transform:rotate(90deg)}
+.tile b {font-size:14px}
+.app-shell .catalogue-panel .tile:first-child {background:var(--charcoal);color:white}
+.catalogue-panel .tile:first-child strong,.catalogue-panel .tile:first-child span:not(.tile-icon),.catalogue-panel .tile:first-child b {color:var(--surface)}
+.catalogue-panel .knowledge-source h4,.records .knowledge-source h4 {font-size:18px}
+.catalogue-panel .item-price {color:var(--title);font-size:17px;letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.catalogue-panel .leads-list,.catalogue-panel>.panel,.status,.board-column.chosen {animation:sr-enter .21s var(--ease)}
+.app-shell .knowledge-source {padding:20px 0;border:none;border-radius:0;border-bottom:1px solid var(--border)}
+.sheet .drop {padding:30px 16px;background:var(--canvas);border:1px dashed var(--accent);border-radius:8px}
+.file-art {display:grid;place-items:center;background:var(--panel);color:var(--link);width:48px;height:57px;box-shadow:3px 3px 0 var(--outline),6px 6px 0 var(--border);margin:0 auto 14px;transform:rotate(-6deg);transition:transform .22s}
+.drop:is(:hover,:focus-within) .file-art {transform:translateY(-4px) rotate(2deg)}
+.sheet[open] {animation:slide .29s var(--ease)}
+.sheet header h2 {font-size:28px;letter-spacing:-.052em}
+.sheet .faq-entry,.sheet textarea,.sheet input {border-radius:var(--radius)}
+.sheet textarea {line-height:1.6}
+.sheet .knowledge-form textarea {min-height:180px}
+.app-shell .board-column h2 {gap:16px;letter-spacing:-.043em;margin:0 0 9px}
+.app-shell .board-list .record {padding:21px 5px;border-radius:0}
+.app-shell .board-list .record strong {font-size:17px;letter-spacing:-.03em}
+.app-shell .board-list .record time {font-size:13px}
+[data-page=appointments] .record time {color:var(--link);font-weight:600;font-size:14px}
+.app-shell .status,.app-shell .lead-handoff-label {border-radius:4px;font-weight:600}
+.app-shell .owner-conversation-form textarea {min-height:110px}
+.app-shell .notification-panel h2 {font-size:22px}
+.app-shell .notification-list button {border-radius:0}
+.embed-sample {width:100%;border:0;height:clamp(380px,68dvh,700px);display:block;margin:20px 0}
+.widget-panel .widget-snippet {border:1px solid var(--outline);background:var(--charcoal);color:var(--surface);padding:18px;resize:vertical;min-height:96px}
+.app-shell .widget-toggle input,.app-shell .widget-faq-choice input {accent-color:var(--action)}
+.app-shell .chat-header .bot-avatar,.app-shell .message-avatar {background:transparent;color:var(--accent)}
+.bot-avatar svg {width:30px}.message-avatar svg {width:16px}
+.app-shell .chat-header {padding:20px}
+.app-shell .chat-widget,.app-shell .chat-input {border-radius:var(--panel-radius)}
+.app-shell .chat-input input {min-height:46px}
+.app-shell .chat-input button:active svg {animation:sr-tap .17s}
+.app-shell .preview-panel .chat-messages {height:clamp(260px,calc(100dvh - 560px),650px)}
+.app-shell .page-footer {border-top:1px solid var(--border);margin-top:42px}
+@media(max-width:1000px){
+ .app-shell .tile {padding:19px}
+ .overview .metrics button {gap:8px;padding:8px 14px}
+ .overview .metrics button>svg {display:none}
+ .overview .report-grid {gap:24px}
+ .onboard .setup-step .panel {width:78%}
+ .step-art {width:22%}
+}
+@media(max-width:740px){
+ .app-shell .page-content {padding:32px var(--gutter) 16px}
+ .app-shell .page-heading {gap:18px;align-items:start;margin-bottom:26px}
+ .app-shell .page-heading h1,.onboard h1 {font-size:clamp(35px,9vw,46px)}
+ .app-shell .page-subtitle {font-size:15px;margin-top:10px}
+ .page-art {width:86px;position:absolute;right:0;top:10px}
+ .page-heading:has(.page-art)>div:first-of-type {padding-right:78px}
+ .overview .metrics {grid-template-columns:minmax(0,1fr);padding:4px 17px;margin-bottom:16px}
+ .overview .metrics button {padding:14px 0;align-items:center;gap:12px}
+ .overview .metrics button+button {border-left:none;border-top:1px solid var(--border)}
+ .overview .metrics strong {margin:0;font-size:28px}
+ .overview .actions {gap:8px;margin-bottom:28px}
+ .overview .actions button {font-size:13px;padding:9px 5px}
+ .app-shell .tile {column-gap:14px}
+ .app-shell .tile strong {font-size:20px;margin-top:0}
+ .app-shell .tiles:not(.metrics) {gap:12px}
+ .app-shell .board {gap:0}
+ .app-shell .board-column {padding-top:14px}
+ .app-shell .board-tabs button {padding-inline:6px}
+ .onboard .setup-step .panel {width:100%}
+ .step-art {width:86px;top:0;right:0}
+ .setup-step h1 {padding-right:84px;min-height:75px}
+ .onboard .domain {grid-template-columns:1fr}
+ .onboard ol {gap:4px;margin:30px auto}
+ .onboard ol li {font-size:12px}
+ .onboard .theme-picker {order:3}
+ .app-shell .notification-panel {max-width:100%}
+ .app-shell .preview-panel .chat-messages {height:clamp(210px,calc(100svh - 530px),400px)}
+ .app-shell .chat-header {padding:13px}
+ .app-shell .chat-input {padding:10px}
+ .app-shell .customer-board .filters {flex-wrap:wrap}
+}
+@media(max-width:380px){.onboard ol li{font-size:11px}.onboard .sr-wordmark {font-size:19px}.overview .actions button{font-size:12px}.app-shell .page-heading h1{font-size:33px}.page-art{width:62px}.page-heading:has(.page-art)>div:first-of-type{padding-right:55px}}
+

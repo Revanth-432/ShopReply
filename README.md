@@ -117,9 +117,31 @@ Q: Do you have parking?
 A: Free parking is available behind the shop.
 ```
 
-**Shop setup** contains the shop name and three starter FAQs. Use **Chat preview** to test answers. The standard preview and public widget both check customer-visible catalogue items before looking up other answers. No external model or API key is needed for this lookup.
+New shops start without FAQs. In **Knowledge Base → Manage FAQs**, save your own questions and answers. Select public questions in **Embed Widget**. Publish PDFs and text sources separately in Knowledge Base.
 
-Search checks exact answers and local text first. For other questions it can compare meaning using `all-MiniLM-L6-v2` on the backend. It returns a saved answer or passage. Weak and close matches go unanswered. The model cannot verify a price or confirm a service from related words alone. Semantic ranking skips sets over 128 candidates (including alternate phrasings), so use short focused sources. Text search still runs across the full published content. The in-memory cache holds up to 1,024 content vectors. The backend rebuilds eligible answers on each request, so unpublishing a source removes it from the next lookup.
+### Shared chat and retrieval
+
+All three chat surfaces run a bounded LangGraph workflow with LangChain tools for knowledge, catalogue and availability. The server picks the shop and visibility. Exact FAQs take priority. Follow-ups reuse a short-lived reference and look up the current data again. A booking suggestion can prefill an appointment form. Only the reviewed form can submit a request.
+
+| Surface | Eligible information |
+| --- | --- |
+| Standard preview | Saved FAQs, current draft text, customer-visible catalogue |
+| Configured agent preview | Approved FAQs and source snapshots, including catalogue items published for the private agent |
+| Signed-out widget | Only approved questions, approved source snapshots and customer-visible items from the enabled shop |
+
+The price and duration lookup checks the complete item name and retains conditions. PDF.js reads selectable text. English OCR handles unreadable pages, or every page when explicitly selected. Review the extracted rows before publishing. A clear table works best with one item per row, named columns and an explicit currency, for example `Service | Duration | Price (INR)` followed by `Trial lesson | 30 minutes | 450`. A previously saved source is searched using its existing text. If extraction omitted a row, replace the PDF or edit the draft and publish it again.
+
+Text search considers the full eligible content. For semantic retrieval the server ranks passages by word overlap and compares up to 512 distinct candidates with local MiniLM cosine similarity. Weak or competing results can fall back. Exact prices do not rely on similarity alone. The optional private selector receives at most 15 ranked candidates, including at most 12 source passages.
+
+MongoDB stores derived vectors on demand in `passagevectors`, keyed by shop, visibility, encoder version and passage content. Local memory holds up to 1,024 vectors. A 30-day TTL expires unused stored entries. Every lookup rebuilds eligibility from the current shop, so withdrawn passages stop qualifying immediately. No separate Atlas Search index or hosted embedding API is required. The first semantic search may take longer while vectors are built. The search declines incomplete rankings when the embedding time budget is exhausted.
+
+### Retrieval checks
+
+From `backend`, set `SHOPREPLY_TEST_MONGODB_URI` to a **separate disposable test server** with database `shopreply_test` and run `npm run test:retrieval`. It checks the sample PDF through the upload and chat routes, reports the number of correct prices out of 18, and tests multilingual variants, conflicting rows, publication, isolation, vector reuse, follow-ups and appointment offers. This is a labelled regression score. The production answer rate alone cannot measure correctness.
+
+In development, look for `[shopreply.retrieval]` in the backend terminal. It reports the surface, path, outcome, elapsed time and available vector counters without chat text or IDs. Production logging of these events is off unless `SHOPREPLY_RETRIEVAL_METRICS=true`. The provider attempt count describes the private classifier only.
+
+For a browser check, use an isolated fictional shop. Upload `backend/test/fixtures/shopreply-sample-salon-menu.pdf`, inspect the extracted draft, then choose **Publish for widget**. Enable the widget with a fictional published FAQ. Ask “How much do you charge for a fringe trim?” and “Fringe trim ధర ఎంత?” in both preview modes and the signed-out widget. Each should show ₹149. Edit the draft, leave it unpublished, and check that only standard preview sees the edit. Try “Can I speak to a person?” with callbacks enabled. With scheduled appointments enabled, ask to book the configured service tomorrow at an open time and verify the form requires review and consent.
 
 Try publishing a fictional policy such as “We accept cash, cards and UPI. We deliver to your doorstep within 2 days.” Ask “what r ur payment options?” and “Will you ship it to my house?” in the widget. After unpublishing the policy, try again. If there is no other evidence, the widget should decline to confirm the answer.
 
@@ -127,7 +149,7 @@ If configured separately, the optional external semantic selector can still run 
 
 ## Private owner agent preview (Phase 1)
 
-The dashboard’s **Use the opt-in agent preview** checkbox selects a bounded LangGraph workflow for the private owner preview only. It is off by default. The existing semantic preview remains unchanged when the checkbox is off, and an unavailable agent falls back to that standard preview with a visible status note. To opt in locally, set these new values in `backend/.env`:
+The dashboard’s **Use the opt-in agent preview** checkbox enables additional Gemini classification and translation in the private preview. Clear price questions and supported appointment checks can run locally. With agent mode disabled or its key missing, the dashboard indicates that standard preview is active. If a configured model fails, the agent falls back to local published evidence. To opt in locally, configure the following settings in `backend/.env`.
 
 ```dotenv
 SHOPREPLY_AGENT_ENABLED=true
@@ -268,7 +290,7 @@ cd D:\Projects\ShopReply\frontend
 npm run dev:demo
 ```
 
-Open the separate demo storefront at `http://127.0.0.1:4174/demo.html`. Paste one or two widget IDs from the owner dashboard (comma separated) and choose **Load widgets**. The storefront embeds widgets served from the dashboard origin at `http://127.0.0.1:5173`; the different ports create separate origins. The API answers with only the public shop name and one answer. It uses the published-FAQ matcher followed by local matching over that shop's published Knowledge Base snapshots and never calls Gemini. Public requests are rate limited.
+Open the [demo storefront](http://127.0.0.1:4174/demo.html). Paste one or two widget IDs from the owner dashboard (comma separated) and choose **Load widgets**. The storefront embeds widgets from the [dashboard origin](http://127.0.0.1:5173). Public chat uses the shared graph with locally verified answers, catalogue results and eligible form offers. Requests are rate limited. Only the separate install-test pilot can send its approved fictional examples to Gemini.
 
 The one-line installation loader is served at `http://127.0.0.1:5173/widget.js`. On **Embed widget**, choose **Copy install script**. It includes your public widget ID and loads the existing `/embed/<id>` iframe route; its origin comes from the loader URL. The iframe snippet remains available as a fallback.
 

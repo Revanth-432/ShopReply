@@ -2,7 +2,9 @@ import { EmailPage } from './VisitorConversation.jsx'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
-import App from './App.jsx'
+import './App.css'
+import OwnerApp from './OwnerApp.jsx'
+
 import Widget from './Widget.jsx'
 import AppointmentStatus from './AppointmentStatus.jsx'
 import AppointmentEmail from './AppointmentEmail.jsx'
@@ -18,6 +20,6 @@ if (emailPath) history.replaceState(null, '', location.pathname)
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     {emailPath?.[1] === 'verify-appointment-email' ? <AppointmentEmail fragment={fragment} />
-      : emailPath ? <EmailPage verify={emailPath[1] === 'verify-email'} fragment={fragment} /> : isStatusPage ? <AppointmentStatus /> : isEmbedPath ? <Widget widgetId={embedMatch?.[1] || ''} /> : <App />}
+      : emailPath ? <EmailPage verify={emailPath[1] === 'verify-email'} fragment={fragment} /> : isStatusPage ? <AppointmentStatus /> : isEmbedPath ? <Widget widgetId={embedMatch?.[1] || ''} /> : <OwnerApp/>}
   </StrictMode>,
 )

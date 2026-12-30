@@ -1,3 +1,4 @@
+import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -58,6 +59,7 @@ async function createShop(alias) {
   const csrf = (await client.get('/api/auth/csrf').expect(200)).body.csrfToken
   await client.post('/api/auth/register').set('X-CSRF-Token', csrf)
     .send({ email: `${alias}@example.test`, password: 'Fictional-demo-123!' }).expect(201)
+  await saveTestFaq(client, csrf)
   await client.put('/api/widget').set('X-CSRF-Token', csrf).send({ enabled: false, faqIndexes: [0] }).expect(200)
   return {
     client, csrf,

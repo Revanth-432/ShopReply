@@ -1,33 +1,54 @@
 /* Shared only by the dashboard and the standalone widget document. */
 :root {
   color-scheme: light dark;
-  --navy: #183B56;
-  --teal: #287C78;
-  --canvas: light-dark(#F6F8FA, #101A24);
-  --panel: light-dark(#FFFFFF, #172532);
-  --subtle: light-dark(#F6F8FA, #203341);
-  --ink: light-dark(#253746, #E2EBF1);
-  --title: light-dark(var(--navy), #F0F6FA);
-  --muted: light-dark(#64748B, #B3C3D1);
-  --secondary: light-dark(#556B7E, #B3C3D1);
-  --border: light-dark(#E3E9EE, #334857);
-  --outline: light-dark(#C6D3DD, #50697C);
-  --action: light-dark(var(--teal), #337F7C);
-  --hover: light-dark(#1E6461, #266B68);
-  --link: light-dark(#216F6C, #80D9CD);
-  --tint: light-dark(#E6F3F1, #1B4043);
-  --info: light-dark(#244F79, #AED5FF);
-  --info-bg: light-dark(#EAF2FC, #233E58);
+
+  --background: #FFFFFF;
+  --surface: #F7F5F2;
+  --text: #1D1A17;
+  --secondary-text: #3C3530;
+  --accent: #B47746;
+  --charcoal: #28211c;
+  --canvas: light-dark(var(--surface),#191614);
+  --panel: light-dark(var(--background),#25211e);
+  --subtle: var(--canvas);
+  --ink: light-dark(var(--secondary-text),#e9e1d9);
+  --title: light-dark(var(--text),#fff9f2);
+  --secondary: light-dark(#635950,#cfc3b8);
+  --muted: light-dark(#746960,#bcafa4);
+  --outline: light-dark(#d6cdc6,#665950);
+  --border: light-dark(#e9e2dc,#433b35);
+  --action: #92532a;
+  --hover: #79401b;
+  --pressed: #613316;
+  --link: light-dark(#925324,#f2b480);
+  --tint: light-dark(#faf0e6,#463123);
+  --focus: light-dark(#9c5b2c,#ffc086);
+  --navy: var(--charcoal);
+  --teal: var(--action);
+  --info: var(--link);
+  --info-bg: var(--tint);
+  --success: light-dark(#366143,#b4d8af);
+  --success-bg: light-dark(#ebf4e9,#253729);
+  --chart: light-dark(#4b3d33,#ecd2b8);
+  --disabled: light-dark(#eee9e4,#39322d);
+  --shadow:0 2px 5px #341b0c05,0 1px 2px #341b0c04;
+  --radius:5px;
+  --panel-radius:9px;
+  --pad:clamp(20px,2.1vw,30px);
+  --type: Arial, "Segoe UI", sans-serif;
+  --display: Arial, sans-serif;
+  --rapid: 155ms;
+  --route: 275ms;
+  --ease: cubic-bezier(.22,.72,.16,1);
+  font: 15px/1.48 var(--type);
+  letter-spacing:-.014em;
+
+
   --warn: light-dark(#87520F, #FFD391);
   --warn-bg: light-dark(#FFF4DC, #473727);
   --error: light-dark(#9A3638, #FFBCB6);
   --error-bg: light-dark(#FFF0EF, #482D34);
-  --focus: light-dark(#1567AA, #82CFFF);
-  --radius: 7px;
-  --panel-radius: 12px;
-  --pad: clamp(20px, 2vw, 28px);
   --gutter: clamp(24px, 3vw, 48px);
-  font: 14px/1.5 Inter, system-ui, "Segoe UI", sans-serif;
   color: var(--ink);
   background: var(--canvas);
   overflow-wrap: anywhere;
@@ -107,3 +128,21 @@ input[type="checkbox"] { width: 17px; height: 17px; flex: none; margin: 2px 0 0;
   input:not([type="checkbox"]), textarea, select { font-size: 16px; }
   button { min-height: 42px; }
 }
+html,body { overflow-x:clip; }
+h1,h2,h3 {font-family:var(--display);color:var(--title);letter-spacing:-.043em;line-height:1.12;font-weight:700}
+h1 {letter-spacing:-.055em}
+button,a,input,textarea,select,.replace-pdf-label {
+ transition:background-color var(--rapid),color var(--rapid),border-color var(--rapid),box-shadow var(--rapid),transform var(--rapid) var(--ease);
+}
+input:not([type=checkbox]):focus,textarea:focus,select:focus {border-color:var(--focus);box-shadow:0 0 0 3px var(--tint)}
+button:enabled:active{transform:translateY(1px)}
+.api-alert,.auth-error,.knowledge-message,.save-feedback.visible,[role=status]{animation:sr-enter .2s var(--ease)}
+@keyframes sr-enter {from {opacity:0;transform:translateY(7px)}}
+@keyframes sr-route {from {opacity:.3;transform:translateY(10px)}}
+@keyframes sr-draw {from {stroke-dashoffset:100}}
+@keyframes sr-tap {50% {transform:translateX(3px)}}
+@keyframes sr-wait {0%,100%{opacity:.38}50%{opacity:1}}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
+}
+.boot{min-height:100svh;display:grid;place-items:center;background:var(--surface);color:var(--text);font:700 clamp(36px,5vw,60px)/1 var(--display);letter-spacing:-.075em}

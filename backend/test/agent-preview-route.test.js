@@ -1,3 +1,4 @@
+import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -32,6 +33,7 @@ before(async () => {
     .set('X-CSRF-Token', csrfToken)
     .send({ email: `agent-route-${Date.now()}@test.invalid`, password })
     .expect(201)
+  await saveTestFaq(owner, csrfToken)
 })
 
 after(async () => {

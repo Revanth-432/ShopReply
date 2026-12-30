@@ -1,7 +1,23 @@
 import { ownerFetch as fetch } from './ownerFetch.js'
 import { useEffect, useState } from 'react'
 
-export default function InsightsPage() {
+import { Icon, Loading } from './Interface.jsx'
+import { titles } from './workspaceData.js'
+
+function AppointmentChart({ pending, confirmed }) {
+  const percent = Math.round(confirmed / (pending+confirmed) * 100)
+  return <div className="appointment-chart" tabIndex={0} role="img"
+    aria-label={pending+' pending, '+confirmed+' confirmed ('+percent+'%)'}>
+    <svg viewBox="0 0 120 120" aria-hidden="true">
+      <circle cx="60" cy="60" r="50" pathLength="100"/>
+      <circle cx="60" cy="60" r="50" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - percent}/>
+    </svg>
+    <b>{pending+confirmed}</b>
+    <span role="tooltip">{percent}% confirmed</span>
+  </div>
+}
+
+export default function InsightsPage({ go, activity, onOpen }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
 
@@ -22,28 +38,52 @@ export default function InsightsPage() {
   }, [])
 
   if (error) return <p role="alert" className="api-alert">{error}</p>
-  if (!data) return <p role="status" className="knowledge-empty">Loading insights…</p>
+  if (!data) return <Loading label="Loading insights"/>
   const { callbacks, pending, confirmed, openGaps } = data
-  return (
-    <div className="insights">
-      <dl className="setup-panel insights-totals">
-        <div><dt>Callback requests · all time</dt><dd>{callbacks.toLocaleString()}</dd></div>
-        <div><dt>Pending appointments</dt><dd>{pending.toLocaleString()}</dd></div>
-        <div><dt>Confirmed appointments</dt><dd>{confirmed.toLocaleString()}</dd></div>
-      </dl>
-      <section className="setup-panel" aria-labelledby="insights-gaps">
-        <h2 id="insights-gaps">Top open knowledge gaps</h2>
-        {openGaps.length ? (
-          <table>
-            <thead><tr><th scope="col">Question</th><th scope="col">Times flagged</th></tr></thead>
-            <tbody>{openGaps.map(gap => (
-              <tr key={gap.question}><td>{gap.question}</td><td>{gap.count.toLocaleString()}</td></tr>
-            ))}</tbody>
-          </table>
-        ) : <p className="knowledge-empty">{callbacks || pending || confirmed
-          ? 'No open knowledge gaps.'
-          : 'Nothing to show yet. Callback requests, pending or confirmed appointments, and open knowledge gaps will appear here.'}</p>}
+
+  const total = pending + confirmed
+  return <div className="overview">
+    <div className="tiles metrics">
+      {[
+        ['leads','Callback requests',callbacks,'leads'],
+        ['calendar','Pending appointments',pending,'appointments'],
+        ['check','Confirmed appointments',confirmed,'appointments'],
+      ].map(([icon,title,value,page]) =>
+        <button key={title} className="panel" onClick={() => go(page)}>
+          <span className="tile-icon"><Icon name={icon} size={21}/></span>
+          <span>{title}<strong>{value.toLocaleString()}</strong></span><Icon name="chevron"/>
+        </button>)}
+    </div>
+    <div className="actions short">
+      <button onClick={() => go('knowledge','text')}><Icon name="knowledge"/>Add source</button>
+      <button onClick={() => go('catalogue','new')}><Icon name="catalogue"/>Add item</button>
+      <button onClick={() => go('preview')}><Icon name="chat"/>Preview chatbot</button>
+      <button onClick={() => go('widget')}><Icon name="embed"/>Widget installation</button>
+    </div>
+    <div className="report-grid">
+      <section className="panel">
+        <h2>Appointment overview</h2>
+        <p className="widget-note">Pending and confirmed requests · All time</p>
+        {total ? <div className="distribution">
+          <AppointmentChart confirmed={confirmed} pending={pending}/>
+          <div><p>Pending <b>{pending}</b></p><p>Confirmed <b>{confirmed}</b></p></div>
+        </div> : <p className="empty-state">No pending or confirmed appointments yet.</p>}
+      </section>
+      <section className="panel">
+        <div className="row"><h2>Knowledge gaps</h2><button className="auth-switch" onClick={() => go('knowledgeGaps')}>Review all →</button></div>
+        <p className="widget-note">Top open questions by times flagged</p>
+        {openGaps.length ? openGaps.map(gap => <div className="gap-bar" tabIndex={0} key={gap.question} data-tip={gap.count+' flags'}>
+          <div className="row"><span>{gap.question}</span><b>{gap.count}</b></div>
+          <div><i style={{width: (gap.count / openGaps[0].count * 100)+'%'}}/></div>
+        </div>) : <p className="empty-state">No open knowledge gaps. Flag unanswered questions in Agent preview.</p>}
       </section>
     </div>
-  )
+    <section className="panel activity">
+      <h2>Recent activity</h2>
+      {activity?.length ? activity.map(item => <button className="row" key={item.id} onClick={() => onOpen(item)}>
+        <Icon name={item.kind === 'appointment' ? 'calendar' : 'chat'}/>{titles[item.kind]}
+        <time>{new Date(item.createdAt).toLocaleString()}</time><Icon name="chevron" size={16}/>
+      </button>) : <p className="knowledge-empty">{activity ? 'New enquiries, callbacks and appointments will appear here.' : 'Check notifications for recent activity.'}</p>}
+    </section>
+  </div>
 }

@@ -15,11 +15,12 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import CatalogueItem from './models/CatalogueItem.js'
 import KnowledgeGap from './models/KnowledgeGap.js'
-import Shop from './models/Shop.js'
+import Shop, { faqLimit } from './models/Shop.js'
 import { shopWarnings } from './services/shopWarnings.js'
 import User from './models/User.js'
 import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadEdit } from './services/leadAgent.js'
-import { answerWithMemory } from './services/chatMemory.js'
+import { chatGraph } from './services/chatGraph.js'
+import { mixedQuestion } from './services/mixedChat.js'
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
@@ -36,14 +37,7 @@ const host = '127.0.0.1'
 const port = Number(process.env.PORT) || 3001
 const cookieName = 'shopreply.sid'
 const csrfCookieName = 'shopreply.csrf'
-const defaultShop = {
-  shopName: 'Juniper & Co.',
-  faqs: [
-    { question: 'What are your opening hours?', answer: 'We’re open Monday to Saturday, 10 am to 7 pm.' },
-    { question: 'Where are you located?', answer: 'You can find us at 24 Park Street, Hyderabad.' },
-    { question: 'Do you offer home delivery?', answer: 'Yes, we deliver across the city. Delivery is free on orders over ₹1,000.' },
-  ],
-}
+const defaultShop = { shopName: 'Your shop', faqs: [] }
 const publicWidgetUnavailable = 'This chat is unavailable right now.'
 const widgetIdPattern = /^[a-f0-9]{32}$/i
 const secureCookie = process.env.NODE_ENV === 'production'
@@ -52,14 +46,15 @@ const pdfRawBodyErrors = new WeakSet()
 const pdfRawBodyParser = express.raw({ type: () => true, limit: 10 * 1024 * 1024 })
 
 if (secureCookie) app.set('trust proxy', 1)
-// A 20,000-character Unicode draft can exceed 32 KiB. Parse only these
-// two bodies with the larger bound, after checking the owner and CSRF.
+// Parse larger owner FAQ lists and Unicode drafts only after auth and CSRF.
+const shopJson = express.json({ limit: '1mb' })
 const draftJson = express.json({ limit: '132kb' })
 const standardJson = express.json({ limit: '32kb' })
 app.use((req, res, next) => {
   const draft = (req.method === 'POST' && /^\/api\/knowledge-sources\/?$/i.test(req.path)) ||
     (req.method === 'PATCH' && /^\/api\/knowledge-sources\/[^/]+\/?$/i.test(req.path))
-  return draft ? next() : standardJson(req, res, next)
+  const shop = req.method === 'PUT' && /^\/api\/shop\/?$/i.test(req.path)
+  return draft || shop ? next() : standardJson(req, res, next)
 })
 
 class FailoverSessionStore extends session.Store {
@@ -127,9 +122,10 @@ function requireCsrf(req, res, next) {
 
 function validateShopInput(body) {
   if (typeof body?.shopName !== 'string' || !body.shopName.trim()) return { error: 'Shop name is required and cannot be blank.' }
-  if (!Array.isArray(body.faqs)) return { error: 'FAQs must be an array of up to three question-and-answer pairs.' }
-  if (body.faqs.length > 3) return { error: 'A maximum of three FAQ pairs is allowed.' }
+  if (!Array.isArray(body.faqs)) return { error: 'FAQs must be an array of question-and-answer pairs.' }
   const faqs = []
+  const questions = new Map()
+  const origins = []
   for (const [index, faq] of body.faqs.entries()) {
     if (!faq || typeof faq !== 'object' || Array.isArray(faq)) return { error: `FAQ ${index + 1} must contain a question and an answer.` }
     if (faq.question !== undefined && typeof faq.question !== 'string') return { error: `FAQ ${index + 1} question must be text.` }
@@ -138,9 +134,14 @@ function validateShopInput(body) {
     const answer = (faq.answer || '').trim()
     if (!question && !answer) continue
     if (!question || !answer) return { error: `FAQ ${index + 1} must include both a question and an answer.` }
+    const key = question.replace(/\s+/gu, ' ').toLowerCase()
+    if (questions.has(key)) return { error: `FAQ ${index + 1} repeats the question in FAQ ${questions.get(key)}.` }
+    if (faqs.length >= faqLimit()) return { error: `Save up to ${faqLimit()} FAQs per shop.` }
+    questions.set(key, index + 1)
+    origins.push(faq.previousIndex)
     faqs.push({ question, answer })
   }
-  return { value: { shopName: body.shopName.trim(), faqs } }
+  return { value: { shopName: body.shopName.trim(), faqs }, origins }
 }
 
 function validateKnowledgeSource(body, fromReply = false) {
@@ -204,6 +205,43 @@ function parsePdfRequestBody(req, res, next) {
 
 function faqPublicationKey(faq, index) {
   return createHash('sha256').update(`${index}\0${faq.question}\0${faq.answer}`).digest('hex')
+}
+
+// Existing keys include the row position. Carry an approval forward only
+// for the same, unchanged saved pair. A newly added row has a null origin.
+function remapPublications(shop, faqs, origins) {
+  const approved = new Set(shop.publishedFaqKeys)
+  const identity = faq => JSON.stringify([faq.question, faq.answer])
+  const positions = new Map()
+  shop.faqs.forEach((faq, index) => {
+    const key = identity(faq)
+    positions.set(key, positions.has(key) ? null : index)
+  })
+  return faqs.flatMap((faq, index) => {
+    const previous = origins[index] === undefined ? positions.get(identity(faq)) : origins[index]
+    if (!Number.isInteger(previous) || !shop.faqs[previous] ||
+        identity(shop.faqs[previous]) !== identity(faq) || !approved.has(faqPublicationKey(faq, previous))) return []
+    return [faqPublicationKey(faq, index)]
+  })
+}
+
+// Guard both the view the owner selected from and the read-to-write race.
+// Keep the existing JSON formats and support existing clients without a header.
+const versionHeader = 'X-ShopReply-Shop-Version'
+function shopVersion(shop) {
+  return createHash('sha256').update(JSON.stringify([shop.shopName, shop.faqs, shop.publishedFaqKeys])).digest('hex')
+}
+
+function shopSnapshot(shop) {
+  return {
+    _id: shop._id, ownerId: shop.ownerId, shopName: shop.shopName, faqs: shop.faqs,
+    $or: shop.publishedFaqKeys.length ? [{ publishedFaqKeys: shop.publishedFaqKeys }]
+      : [{ publishedFaqKeys: [] }, { publishedFaqKeys: { $exists: false } }],
+  }
+}
+
+function staleShop(res) {
+  return res.status(409).json({ error: 'Your shop or FAQ selections changed. Refresh and review them before saving.' })
 }
 
 function isValidTimeZone(timezone) {
@@ -639,6 +677,7 @@ app.get('/api/shop/warnings', requireOwner, requireDatabase, async (req, res) =>
 app.get('/api/shop', requireOwner, requireDatabase, async (req, res) => {
   try {
     const shop = await getOrCreateOwnerShop(req.session.ownerId)
+    res.set(versionHeader, shopVersion(shop)).set('X-ShopReply-FAQ-Limit', String(faqLimit()))
     res.json({ shop: serializeShop(shop) })
   } catch (error) {
     console.error('Could not load owner shop.')
@@ -646,12 +685,17 @@ app.get('/api/shop', requireOwner, requireDatabase, async (req, res) => {
   }
 })
 
-app.put('/api/shop', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
+app.put('/api/shop', requireOwner, requireCsrf, requireDatabase, shopJson, async (req, res) => {
   const validation = validateShopInput(req.body)
   if (validation.error) return res.status(400).json({ error: validation.error })
   try {
-    await getOrCreateOwnerShop(req.session.ownerId)
-    const shop = await Shop.findOneAndUpdate({ ownerId: req.session.ownerId }, { $set: validation.value }, { returnDocument: 'after', runValidators: true })
+    const current = await getOrCreateOwnerShop(req.session.ownerId)
+    if (req.get(versionHeader) && req.get(versionHeader) !== shopVersion(current)) return staleShop(res)
+    const publishedFaqKeys = remapPublications(current, validation.value.faqs, validation.origins)
+    const shop = await Shop.findOneAndUpdate(shopSnapshot(current),
+      { $set: { ...validation.value, publishedFaqKeys } }, { returnDocument: 'after', runValidators: true })
+    if (!shop) return staleShop(res)
+    res.set(versionHeader, shopVersion(shop))
     res.json({ shop: serializeShop(shop) })
   } catch (error) {
     console.error('Could not save owner shop.')
@@ -776,6 +820,7 @@ app.patch('/api/knowledge-gaps/:gapId/resolve', requireOwner, requireCsrf, requi
 app.get('/api/widget', requireOwner, requireDatabase, async (req, res) => {
   try {
     const shop = await getOwnerWidgetShop(req.session.ownerId)
+    res.set(versionHeader, shopVersion(shop))
     res.json({ widget: serializeOwnerWidget(shop) })
   } catch (error) {
     console.error('Could not load owner widget settings.')
@@ -792,15 +837,16 @@ app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, r
   if (availabilityStaffName !== undefined && (typeof availabilityStaffName !== 'string' || availabilityStaffName.trim().length > 100)) return res.status(400).json({ error: 'Enter a staff name up to 100 characters.' })
   if (availabilityServiceName !== undefined && (typeof availabilityServiceName !== 'string' || availabilityServiceName.trim().length > 120)) return res.status(400).json({ error: 'Enter a service name up to 120 characters.' })
   if (timezone !== undefined && (typeof timezone !== 'string' || timezone.length > 100 || (timezone.trim() && !isValidTimeZone(timezone.trim())))) return res.status(400).json({ error: 'Enter a valid IANA timezone, such as Asia/Kolkata.' })
-  if (!Array.isArray(faqIndexes) || faqIndexes.length > 3
-    || faqIndexes.some((index) => !Number.isInteger(index) || index < 0 || index > 2)
+  if (!Array.isArray(faqIndexes)
+    || faqIndexes.some((index) => !Number.isSafeInteger(index) || index < 0)
     || new Set(faqIndexes).size !== faqIndexes.length) {
-    return res.status(400).json({ error: 'Choose up to three valid saved FAQs.' })
+    return res.status(400).json({ error: 'Choose valid saved FAQs without duplicates.' })
   }
   if (enabled && faqIndexes.length === 0) return res.status(400).json({ error: 'Select at least one FAQ before enabling the widget.' })
 
   try {
     const ownerShop = await getOwnerWidgetShop(req.session.ownerId)
+    if (req.get(versionHeader) && req.get(versionHeader) !== shopVersion(ownerShop)) return staleShop(res)
     const validatedHours = weeklyWorkingHours === undefined ? { value: ownerShop.weeklyWorkingHours || [] } : validateWeeklyHours(weeklyWorkingHours)
     if (validatedHours.error) return res.status(400).json({ error: validatedHours.error })
     if (faqIndexes.some((index) => !ownerShop.faqs[index]?.question || !ownerShop.faqs[index]?.answer)) {
@@ -816,10 +862,12 @@ app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, r
     if (nextAppointmentSetting && !isValidTimeZone(nextTimezone)) return res.status(400).json({ error: 'Choose a valid shop timezone before enabling appointment requests.' })
     if (nextAvailability && (!nextAppointmentSetting || !nextStaffName || !nextServiceName || !isValidTimeZone(nextTimezone) || !validatedHours.value.some((row) => row.enabled))) return res.status(400).json({ error: 'Enable appointment requests and set a service, staff member, timezone, and at least one working day before enabling availability.' })
     const shop = await Shop.findOneAndUpdate(
-      { _id: ownerShop._id, ownerId: req.session.ownerId },
+      shopSnapshot(ownerShop),
       { $set: { widgetEnabled: enabled, publishedFaqKeys, callbackRequestsEnabled: nextCallbackSetting, appointmentRequestsEnabled: nextAppointmentSetting, timezone: nextTimezone, availabilityEnabled: nextAvailability, availabilityStaffName: nextStaffName, availabilityServiceName: nextServiceName, weeklyWorkingHours: validatedHours.value } },
       { returnDocument: 'after', runValidators: true },
     )
+    if (!shop) return staleShop(res)
+    res.set(versionHeader, shopVersion(shop))
     res.json({ widget: serializeOwnerWidget(shop) })
   } catch (error) {
     console.error('Could not save owner widget settings.')
@@ -1410,7 +1458,24 @@ export function readPublishedShopKnowledge(shop, query) {
   return sourceAnswer ? { found: true, answer: sourceAnswer } : { found: false, answer: null }
 }
 
-function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs, trace) {
+function exactFaq(faqs, question) {
+  const key = value => value.trim().replace(/\s+/g, ' ').toLowerCase()
+  const matches = faqs.filter(faq => key(faq.question) === key(question))
+  return matches.length === 1 ? matches[0].answer : undefined
+}
+
+function withAppointmentOffer(shop, result) {
+  if (!result.appointmentSlot) return result
+  const { serviceName, slotStart, timezone } = result.appointmentSlot
+  delete result.appointmentSlot
+  if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
+    const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
+    result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
+  }
+  return result
+}
+
+function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs, trace, read) {
   const configuredService = shop.availabilityServiceName?.trim() || ''
   const validTimezone = isValidTimeZone(shop.timezone) ? shop.timezone : ''
   const agentTimezone = validTimezone || 'UTC'
@@ -1425,7 +1490,10 @@ function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs, trace) {
     trace, timezone: agentTimezone,
     serviceName: configuredService,
     timeoutMs,
-    searchKnowledge: async (query) => readPublishedShopKnowledge(shop, query),
+    searchKnowledge: async query => {
+      const answer = await read(query)
+      return { found: Boolean(answer), answer: answer || null }
+    },
     searchCatalogue: async (query) => searchPublishedCatalogue(shop._id, query),
     checkAvailability: async (args) => checkShopAvailability(shop, args),
   })
@@ -1444,36 +1512,38 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
     if (process.env.NODE_ENV !== 'production') res.setHeader('X-ShopReply-Agent-Request', agentRequested ? 'requested' : 'standard')
     const config = agentRequested ? readOwnerAgentConfiguration() : null
     const outcome = agentRequested ? ownerAgentRequestDisposition(req.body, config) : null
-    const standardPreview = () => answerWithMemory({
-      shop, scope: 'preview:' + req.sessionID, chatId: req.body.chatId, question,
-      knowledge: query => answerFromShop(query, shop, undefined, diagnosticId),
-    })
-    if (!agentRequested || outcome === 'disabled' || outcome === 'missing_api_key') {
-      const result = await standardPreview()
-      if (!agentRequested) return res.json(result)
-      reportOwnerAgentDiagnostic(res, diagnosticId, outcome, config, trace)
-      return res.json({
-        ...result, agentStatus: outcome,
-        agentMessage: outcome === 'disabled'
+    const configured = outcome === 'configured'
+    const { faqs, sources } = publishedKnowledge(shop)
+    const exact = exactFaq(configured ? faqs : shop.faqs, question)
+    const result = withAppointmentOffer(shop, await chatGraph({
+      surface: configured ? 'agent' : 'preview', shop, question, trace, exact,
+      scope: (configured ? 'agent:' : 'preview:') + req.sessionID, chatId: req.body.chatId,
+      checkAvailability: (args, now) => checkShopAvailability(shop, args, now),
+      knowledge: query => configured
+        ? answerFromPublishedShop(query, faqs, sources, { shopId: shop._id, trace })
+        : answerFromShop(query, shop, undefined, diagnosticId, trace),
+      agent: configured && (async (original, read) => {
+        const localQuery = mixedQuestion(original).question
+        const search = async query => {
+          const originalAnswer = exact || await read(localQuery)
+          if (originalAnswer || trace.conflict || query === localQuery) return originalAnswer
+          return read(query)
+        }
+        return runOwnerAgentWithFallback(
+          { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs, trace, search).invoke(original) },
+          async () => exact || await read(localQuery) || 'I don’t have that information yet.',
+        )
+      }),
+    }))
+    if (agentRequested) {
+      result.agentStatus = configured ? (result.agentStatus === 'unavailable' ? 'agent_failure' : 'used') : outcome
+      reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus, config, trace)
+      if (!configured) {
+        result.agentMessage = outcome === 'disabled'
           ? 'Agent preview is disabled in the backend; showing the standard preview.'
-          : 'The agent Gemini key is not configured in the backend; showing the standard preview.',
-      })
-    }
-    const result = await runOwnerAgentWithFallback(
-      { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs, trace).invoke(question) },
-      async () => (await standardPreview()).answer,
-    )
-    reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus === 'used' ? 'used' : 'agent_failure', config, trace)
-    if (result.agentStatus !== 'used') {
-      result.agentStatus = 'agent_failure'
-      result.agentMessage = 'The agent call failed; showing the standard preview.'
-    }
-    if (result.appointmentSlot) {
-      const { serviceName, slotStart, timezone } = result.appointmentSlot
-      delete result.appointmentSlot
-      if (shop.appointmentRequestsEnabled && shop.availabilityEnabled) {
-        const { date, time } = getSlotLocalInfo(new Date(slotStart), timezone)
-        result.appointmentOffer = { service: serviceName, slotStart, timezone, date, time }
+          : 'The agent Gemini key is not configured in the backend; showing the standard preview.'
+      } else if (result.agentStatus === 'agent_failure') {
+        result.agentMessage = 'The agent call failed. Using the local search of published information.'
       }
     }
     if (result.knowledgeGapOffered) {
@@ -1857,14 +1927,18 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
   if (!question) return res.status(400).json({ error: 'Enter a question.' })
   if (question.length > 500) return res.status(400).json({ error: 'Questions can be up to 500 characters.' })
   try {
-    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName faqs publishedFaqKeys knowledgeSources appointmentRequestsEnabled availabilityEnabled availabilityServiceName')
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true })
+      .select('shopName faqs publishedFaqKeys knowledgeSources.published knowledgeSources.publishedContent knowledgeSources.fromReply knowledgeSources.publishedQuestion callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone weeklyWorkingHours reservedSlots.slotStart')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
     const { faqs, sources } = publishedKnowledge(shop)
-    const result = await answerWithMemory({
-      shop, scope: 'widget:' + widgetId, chatId: req.body.chatId, question,
+    const trace = {}
+    const result = await chatGraph({
+      surface: 'widget', shop, scope: 'widget:' + widgetId, chatId: req.body.chatId, question, trace,
+      exact: exactFaq(faqs, question),
+      checkAvailability: (args, now) => checkShopAvailability(shop, args, now),
       async knowledge(query) {
-        const answer = await answerFromPublishedShop(query, faqs, sources)
-        if (answer || query !== question) return answer
+        const answer = await answerFromPublishedShop(query, faqs, sources, { shopId: shop._id, trace })
+        if (answer || query !== question || trace.conflict || trace.incomplete) return answer
         if (req.body.installTest === true) return widgetPilot(widgetId, question, sources, readOwnerAgentConfiguration())
         if (process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
           pilotReason('missing_install_marker')
@@ -1872,7 +1946,7 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
         return null
       },
     })
-    res.json({ shopName: shop.shopName, ...result })
+    res.json({ shopName: shop.shopName, ...withAppointmentOffer(shop, result) })
   } catch (error) {
     console.error('Could not answer public widget question.')
     res.status(503).json({ error: publicWidgetUnavailable })

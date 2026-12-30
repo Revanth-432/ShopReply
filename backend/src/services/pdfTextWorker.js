@@ -39,7 +39,13 @@ function selectableText(items) {
     let right = -Infinity
     let line = ''
     for (const run of row) {
-      if (line && run.transform[4] - right > run.height * 0.1) line += ' '
+      const gap = run.transform[4] - right
+      // Keep wide column boundaries for the table parser. A normal word
+      // space or a change of font within a word isn't a new column.
+      if (line && gap > run.height * 0.1) {
+        const price = /^(?:₹|inr\b|rs\.?)/i.test(run.str.trim())
+        line += gap > run.height * 1.75 && (!price || line.includes(' | ')) ? ' | ' : ' '
+      }
       line += run.str
       right = run.transform[4] + run.width
     }
@@ -50,7 +56,7 @@ function selectableText(items) {
 function cleanPage(text) {
   return text.replace(/\u00ad/g, '').replace(/[^\S\n]+/gu, ' ').replace(/ *\n */g, '\n')
     .replace(/(\p{L})-\n(?=\p{Ll})/gu, '$1')
-    .replace(/([\p{L},])\n(?=\p{Ll})/gu, '$1 ')
+    .replace(/([\p{L},])\n(?=\p{Ll}[^|\n₹]*$)/gmu, '$1 ')
     .trim()
 }
 

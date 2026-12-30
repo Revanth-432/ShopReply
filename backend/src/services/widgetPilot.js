@@ -1,6 +1,7 @@
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai'
 import { z } from 'zod'
 import { sourceBlocks } from './knowledgeSearch.js'
+import { lexicalRank } from './passages.js'
 
 export function pilotReason(code) {
   if (process.env.NODE_ENV === 'production') return null
@@ -28,14 +29,14 @@ export function createWidgetPilot() {
     const example = examples.find(text => text === question)
     if (!example) return pilotReason('not_allowlisted')
 
-    const passages = []
-    for (const source of sources.slice(-24).reverse()) {
+    const pool = []
+    for (const source of [...sources].reverse()) {
       if (!source.published || !source.publishedContent) continue
-      for (const text of sourceBlocks(source.publishedContent).slice(0, 12 - passages.length)) {
-        passages.push({ id: 'p' + (passages.length + 1), text })
-      }
-      if (passages.length === 12) break
+      for (const text of sourceBlocks(source.publishedContent)) pool.push({ text })
     }
+    const query = example + (/car/.test(example) ? ' parking' : /dog/.test(example) ? ' pets' : ' bike rental')
+    const ranked = pool.length > 12 ? lexicalRank(query, pool).slice(0, 12).map(row => row.entry) : pool
+    const passages = ranked.map(({ text }, i) => ({ id: 'p' + (i+1), text }))
     if (!passages.length) return pilotReason('no_candidates')
     const now = Date.now()
     calls = calls.filter(at => now - at < 60_000)

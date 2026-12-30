@@ -1,11 +1,7 @@
 import { ownerFetch as fetch } from './ownerFetch.js'
 import { useEffect, useRef, useState } from 'react'
 
-const titles = {
-  callback: 'New callback request',
-  conversation: 'New Ask a person conversation',
-  appointment: 'New appointment request',
-}
+import { titles } from './workspaceData.js'
 
 function OwnerEmailAlerts({ email, csrfToken }) {
   const [state, setState] = useState('')
@@ -68,7 +64,7 @@ function OwnerEmailAlerts({ email, csrfToken }) {
   </details>
 }
 
-export default function OwnerNotifications({ csrfToken, email, onOpen }) {
+export default function OwnerNotifications({ csrfToken, email, onOpen, onActivity }) {
   const panel = useRef(null)
   const [open, setOpen] = useState(false)
   const [data, setData] = useState(null)
@@ -92,6 +88,7 @@ export default function OwnerNotifications({ csrfToken, email, onOpen }) {
         const payload = await response.json()
         if (!signal.aborted) {
           setData(payload)
+          onActivity(payload.notifications.slice(0,5))
           setError('')
         }
       } catch {
@@ -106,7 +103,7 @@ export default function OwnerNotifications({ csrfToken, email, onOpen }) {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', load)
     }
-  }, [revision, saving])
+  }, [revision, saving, onActivity])
 
   async function select(item, open) {
     if (!item.read) {
@@ -142,7 +139,10 @@ export default function OwnerNotifications({ csrfToken, email, onOpen }) {
       </svg>
       {count > 0 && <span>{count}</span>}
     </button>
-    <dialog className="notification-panel" ref={panel} aria-labelledby="notification-title" onClose={() => setOpen(false)}>
+    <dialog className="notification-panel" ref={panel} aria-labelledby="notification-title" onClick={event => { if (event.target === panel.current) {
+      const box = panel.current.getBoundingClientRect()
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) panel.current.close()
+    } }} onClose={() => setOpen(false)}>
       <header>
         <h2 id="notification-title">Notifications</h2>
         <button type="button" onClick={() => panel.current.close()}>Close</button>

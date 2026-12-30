@@ -34,15 +34,16 @@ function matchesName(name, terms) {
   return terms.every(term => tokens.includes(term))
 }
 
-export function customerItems(shopId, type, ids) {
-  const filter = { shopId, published: true, customerVisible: true }
+export function customerItems(shopId, type, ids, privateAgent = false) {
+  const filter = { shopId, published: true }
+  if (!privateAgent) filter.customerVisible = true
   if (type) filter.type = type
   if (ids) filter._id = { $in: ids }
   return CatalogueItem.find(filter).select('name type pricePaise description')
     .sort({ pricePaise: 1, name: 1, _id: 1 }).lean()
 }
 
-export async function catalogueChat(shopId, question) {
+export async function catalogueChat(shopId, question, privateAgent = false) {
   const tokens = words(question)
   const text = tokens.join(' ')
   const budget = resolveCatalogueBudget(question, null)
@@ -52,7 +53,7 @@ export async function catalogueChat(shopId, question) {
   const services = /\bservices?\b/.test(text)
   const products = /\bproducts?\b/.test(text)
   const type = services === products ? null : services ? 'service' : 'product'
-  const items = await customerItems(shopId, type)
+  const items = await customerItems(shopId, type, undefined, privateAgent)
   const subject = terms.length && (budget ? terms.join(' ') : priceSubject(question))
   const matches = !terms.length ? items : items.filter(item =>
     subject && item.type === 'service'

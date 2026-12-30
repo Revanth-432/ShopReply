@@ -27,13 +27,13 @@
   place-items: center;
   flex: none;
   border-radius: 50%;
-  background: #305671;
+  background: var(--action);
   color: white;
   font-weight: 600;
 }
 .public-chat-name, .bot-name { min-width: 0; display: grid; gap: 1px; }
 .public-chat-name strong, .bot-name strong { font-size: 15px; font-weight: 600; }
-.public-chat-name small, .bot-name span { color: #DFEAF3; font-size: 12px; }
+.public-chat-name small, .bot-name span { color: #f1e4d8; font-size: 12px; }
 .public-chat-messages, .chat-messages {
   display: flex;
   flex-direction: column;
@@ -122,7 +122,7 @@
 }
 .chat-catalogue header span { padding: 1px 8px; border-radius: 12px; background: var(--tint); font-size: 12px; }
 .chat-catalogue article { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-.chat-catalogue small { font-size: 10px; font-weight: 650; text-transform: uppercase; letter-spacing: .08em; }
+.chat-catalogue small { font-size: 12px; font-weight: 600; }
 .chat-catalogue small, .chat-catalogue b, .chat-catalogue button { color: var(--link); }
 .chat-catalogue article span { display: block; margin-top: 4px; color: var(--secondary); font-size: 13px; white-space: pre-wrap; }
 .chat-catalogue button { width: 100%; background: var(--panel); }
@@ -153,3 +153,31 @@
   font-size: 12px;
 }
 .new-chat:hover:not(:disabled) { background: #ffffff1f; }
+/* Conversation surfaces also used by private preview, receipts and email links. */
+.public-chat {border-radius:var(--panel-radius);font-size:15px;line-height:1.46}
+.public-chat-header {background:var(--charcoal);padding:16px;gap:10px}
+.public-chat-avatar {border-radius:9px;background:var(--action);font-size:18px}
+.public-chat-name strong {font-size:17px;letter-spacing:-.03em}
+.public-chat-footer {font-size:12px}
+.public-chat-footer strong {letter-spacing:-.04em;color:var(--title);font-size:14px}
+.public-chat-input input {min-width:0}
+.public-message,.message-row,.visitor-conversation-message,.public-callback-form,.appointment-receipt {animation:sr-enter .22s var(--ease)}
+.public-message p,.message-bubble,.visitor-conversation-message {line-height:1.5}
+.public-message.user p,.user .message-bubble,.visitor-conversation-message.visitor {color:var(--title)}
+.public-callback-area {padding:5px 14px}
+.public-callback-area .public-callback-trigger {color:var(--link);text-align:left;justify-content:flex-start}
+.public-callback-form>strong {font-size:21px;letter-spacing:-.045em}
+.public-callback-form :is(input,select,textarea){min-width:0}
+.public-callback-form,.public-callback-form label {grid-template-columns:minmax(0,1fr)}
+.public-chat-input button,.visitor-conversation-form button {min-height:44px}
+.reply-wait{display:flex;align-items:center;gap:5px;min-height:40px}
+.reply-wait i {width:6px;height:6px;border-radius:50%;background:var(--action);animation:sr-wait 1s ease-in-out infinite}
+.reply-wait i+i{animation-delay:.12s}.reply-wait i+i+i{animation-delay:.24s}
+.email-conversation,.auth-screen .appointment-status {width:min(92%,640px);margin:6svh auto;padding:clamp(20px,4vw,48px);border-radius:var(--panel-radius);animation:sr-route var(--route) var(--ease);gap:20px;min-width:0}
+.auth-screen:has(.appointment-status) {padding:0;display:block}
+.email-conversation h1,.auth-screen .appointment-status h1 {font-size:clamp(32px,4vw,54px);letter-spacing:-.06em;line-height:1.04}
+.email-conversation:before,.appointment-status:before {content:"ShopReply";display:block;padding:12px 0 24px 56px;background:url('./motion/mark.webp') no-repeat -5px 0/54px auto;font:700 22px var(--display);letter-spacing:-.07em;color:var(--title)}
+.appointment-status dd{font-size:17px;font-weight:600}
+.email-conversation .visitor-conversation{border-top:1px solid var(--border)}
+.email-conversation .save-button {justify-self:start}
+@media(max-width:380px){.public-chat-input{padding-inline:10px}.public-chat-header{gap:8px;padding:12px}.public-chat-header .new-chat{padding:6px}.public-callback-area{padding-inline:12px}}

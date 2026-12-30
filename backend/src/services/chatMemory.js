@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { mixedQuestion, mixedReply } from './mixedChat.js'
+import { priceSubject } from './businessFacts.js'
 import ChatMemory from '../models/ChatMemory.js'
 import { catalogueChat, catalogueReply, customerItems } from './catalogueChat.js'
 import { formatCataloguePrice, resolveCatalogueBudget } from './catalogue.js'
@@ -29,6 +30,9 @@ function topicFor(text) {
 // For a service mentioned only in a PDF/FAQ, keep a short label only if
 // it occurs verbatim in the shop's answer. Never keep a raw question as context.
 function namedSubject(text, answer) {
+  const priced = priceSubject(text)
+  if (priced && priced.length <= 80 && !/^(it|this|that|them)$/.test(priced) &&
+      answer.toLowerCase().includes(priced)) return priced
   const match = /^(?:do (?:you|u) (?:offer|sell|have|provide)|tell me about|what is the price of|how much is) (?:a |an |the )?([a-z]+(?: [a-z]+){0,4})$/.exec(text)
   if (!match || match[1].length > 64 || match[1].length < 3) return null
   const subject = match[1]
@@ -70,7 +74,8 @@ export async function answerWithMemory(options) {
   return mixedReply(result, language, question)
 }
 
-async function answerTurn({ shop, scope, chatId, question, knowledge }) {
+async function answerTurn({ shop, scope, chatId, question, knowledge, catalogue, exact }) {
+  const privateAgent = scope.startsWith('agent:')
   const key = typeof chatId === 'string' && /^[a-f0-9]{32}$/.test(chatId)
     ? createHash('sha256').update(JSON.stringify([String(shop._id), scope, chatId])).digest('hex') : null
   const memory = key && await ChatMemory.findOne({ _id: key, expiresAt: { $gt: new Date() } }).lean()
@@ -92,6 +97,11 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
   const text = question.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
     .replace(/^(?:and |what about |how about |please |can you |could you |pls )+/, '')
     .replace(/ (?:please|pls|plz)$/, '')
+  if (exact) {
+    const topic = topicFor(text)
+    const subject = !topic && namedSubject(text, exact)
+    return finish({ answer: exact }, topic ? { topic } : subject ? { subject } : null)
+  }
   const ids = memory?.items || []
   if (scope.startsWith('widget:') && shop.appointmentRequestsEnabled && /^can i book an appointment(?: tomorrow)?$/.test(text)) {
     return finish({
@@ -100,7 +110,7 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
     })
   }
   if (text === 'what was the previous service' && memory?.selected) {
-    const [item] = await customerItems(shop._id, 'service', [memory.selected])
+    const [item] = await customerItems(shop._id, 'service', [memory.selected], privateAgent)
     return item ? list([item], 'Previous service') : finish({ answer: withdrawn })
   }
   const policy = policyFollowUp(memory?.topic, text)
@@ -122,7 +132,8 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
 
   if (memory?.subject && (askPrice || details.test(text) || askDuration)) {
     const subject = memory.subject
-    const query = askPrice ? 'How much is ' + subject + '?' : 'Tell me about ' + subject
+    const query = askPrice ? 'How much is ' + subject + '?' :
+      askDuration ? 'How long does ' + subject + ' take?' : 'Tell me about ' + subject
     const answer = await knowledge(query)
     if (!answer || answer === noKnowledgeAnswer || !answer.toLowerCase().includes(subject.toLowerCase()) ||
         (askDuration && !timeUnits.test(answer))) {
@@ -137,7 +148,7 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
     }
     // Recheck publication and prices on every turn. Preserve original positions
     // even if prices changed or an earlier item was removed.
-    const live = await customerItems(shop._id, null, ids)
+    const live = await customerItems(shop._id, null, ids, privateAgent)
     const byId = new Map(live.map(item => [String(item._id), item]))
     if (!live.length) return finish({ answer: withdrawn })
     if (repeat) return list(ids.map(id => byId.get(String(id))).filter(Boolean), 'Your previous list')
@@ -171,7 +182,7 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
       return finish({ answer: noKnowledgeAnswer, handoffQuestion }, focus)
     }
     if (cheaper) {
-      const options = (await customerItems(shop._id, item.type)).filter(other => other.pricePaise < item.pricePaise)
+      const options = (await customerItems(shop._id, item.type, undefined, privateAgent)).filter(other => other.pricePaise < item.pricePaise)
       return options.length ? list(options, 'Less than ' + item.name)
         : finish({ answer: 'I couldn’t find a lower-priced ' + item.type + ' than ' + item.name + '.' }, focus)
     }
@@ -182,7 +193,7 @@ async function answerTurn({ shop, scope, chatId, question, knowledge }) {
     return finish(catalogueReply([item], 'Item details'), focus)
   }
 
-  const match = await catalogueChat(shop._id, question)
+  const match = catalogue ? await catalogue(question) : await catalogueChat(shop._id, question)
   if (match?.results) return list(match.results, match.title)
   if (match) return finish(match)
   if (key && followUp && !memory) return { answer: noItem }

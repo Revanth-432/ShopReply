@@ -1,3 +1,4 @@
+import { saveTestFaq } from './faqFixture.js'
 import { randomUUID } from 'node:crypto'
 import request from 'supertest'
 import app from '../src/server.js'
@@ -11,6 +12,7 @@ export async function owner() {
   const headers = { 'X-CSRF-Token': await csrf() }
   await client.post('/api/auth/register').set(headers).send(credentials).expect(201)
   const shopId = (await client.get('/api/shop').expect(200)).body.shop.id
+  await saveTestFaq(client, headers['X-CSRF-Token'])
   const settings = await client.put('/api/widget').set(headers).send({
     enabled: true, faqIndexes: [0], callbackRequestsEnabled: true, appointmentRequestsEnabled: true, timezone: 'Asia/Kolkata',
   }).expect(200)

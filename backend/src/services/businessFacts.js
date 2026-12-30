@@ -5,9 +5,13 @@ export function itemKey(name) {
 }
 
 export function priceSubject(question) {
-  const text = itemKey(question).replace(/[?.!]+$/, '')
-  const m = /^(?:how much (?:is|for|does)|(?:what(?:'s| is) )?(?:the )?(?:price|cost|rate)(?: of| for)?) (.+?)(?: cost)?$/.exec(text)
-    || /^(?:what (?:does|is) )?(.+?) (?:costs?|price|pricing|rate|charges?)$/.exec(text)
+  // Strip conversational framing only at the edges. Keep modifiers such as
+  // "kids", "weekend", "without tax" and numbers as part of the subject.
+  const text = itemKey(question).replace(/[?.!,।]+$/, '')
+    .replace(/^(?:(?:please|pls|plz|hi|hello|hey|kindly)[, ]+|(?:(?:can|could|would) you (?:please )?)?(?:tell|show|give) me )+/u, '')
+    .replace(/[, ]+(?:please|pls|plz|thanks|thank you)$/, '')
+  const m = /^(?:how much (?:do you charge for|would (?:it|you) (?:cost|charge) for|is|for|does|would)|what do you charge for|(?:what(?:'s| is| are) )?(?:(?:your|the) )?(?:price|cost|rate|charges?|fee)(?: of| for)?) (.+?)(?: cost)?$/.exec(text)
+    || /^(?:what (?:does|is) )?(.+?) (?:costs?|price|pricing|rate|charges?|fee)$/.exec(text)
   return m ? itemKey(m[1]) : null
 }
 
@@ -34,6 +38,19 @@ export function serviceListQuery(query) {
 // missing (null). Only other queries (undefined) continue to semantic search.
 export function lookupFact(query, questions, notes, blocks) {
   const subject = priceSubject(query)
+  const duration = /^(?:how long (?:does|will) (.+?) (?:take|last)|(?:what is (?:the )?)?duration (?:of|for) (.+?)|(.+?) duration)[?.!]*$/i.exec(query.trim())
+  if (duration) {
+    const wanted = itemKey(duration[1] || duration[2] || duration[3])
+    const choices = new Map()
+    const inspect = (text, title) => {
+      const row = /^(.+?)\s+(?:(?:—|-)\s*(?:(?:₹|inr|rs\.?)\s*[\d,.]+\s*)?\(?|(?:takes|lasts|runs for)\s+)(\d+\s*(?:min(?:ute)?s?|hours?|hrs?))\)?[.!]?$/i.exec(text)
+        || /^(?:we offer )?(.+?) for ₹[\d,.]+ lasting \d+ (?:minutes?|hours?)[.!]?$/i.exec(text)
+      if (row && itemKey(row[1]) === wanted) choices.set(text, title ? title + ': ' + text : text)
+    }
+    for (const faq of questions) inspect(faq.answer)
+    for (const source of notes) for (const text of blocks(source.content)) inspect(text, source.title)
+    if (choices.size) return choices.size === 1 ? choices.values().next().value : null
+  }
   const list = serviceListQuery(query)
   if (!subject && !list) return undefined
   const found = new Map()
@@ -48,7 +65,7 @@ export function lookupFact(query, questions, notes, blocks) {
       } else {
         // A more detailed statement can stand alone, but cannot be
         // collapsed with another price or stripped of its conditions.
-        const label = /^(?:we offer )?(.+?) (?:for|costs?|is|starts? at|from)\s*₹\s*\d/i.exec(text)
+        const label = /^(?:we offer )?(.+?) (?:for|costs?|is|starts? at|from|—)\s*(?:₹|inr\b|rs\.?)\s*\d/i.exec(text)
         if (!label || itemKey(label[1]) !== subject) return
       }
     }
@@ -65,11 +82,19 @@ export function lookupFact(query, questions, notes, blocks) {
   }
   for (const faq of questions) add(faq.answer, faq.question)
   for (const source of notes) {
-    for (const text of blocks(source.content)) add(text, '', source.title)
+    const passages = blocks(source.content)
+    for (const text of passages) add(text, '', source.title)
     if (list) {
       // Only a labelled, contiguous bullet list belongs to this heading.
       const menu = /^(?:our )?services:\s*\r?\n(?:[ \t]*[-•*][ \t]+[^\r\n]+(?:\r?\n|$))+/im.exec(source.content)
       if (menu && menu[0].length <= 420) add(menu[0].trim(), 'services', source.title)
+      // A price sheet can be the only menu. List names from priced rows,
+      // never guess the type of an unlabelled product sheet.
+      if (!menu && /^(?:(?:our )?(?:service(?:s| menu| prices| list)|treatments)|[^\n]{0,80}\bmenu|service\s*(?:\||\s)\s*price(?: \(inr\))?)\s*[:|–-]?\s*$/im.test(source.content)) {
+        const names = passages.filter(row => simplePrice(row) || / — ₹[\d,.]+ \(\d+ (?:minutes?|mins?|hours?)\)$/i.test(row)).map(row =>
+          row.split(/₹|\binr\b|\brs\.?/i)[0].replace(/[\s:–—-]+$/, '').trim())
+        if (names.length && names.length <= 20) add('Services: ' + names.join(', '), 'services', source.title)
+      }
     }
   }
   return found.size === 1 ? found.values().next().value : null

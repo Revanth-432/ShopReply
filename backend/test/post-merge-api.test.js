@@ -1,3 +1,4 @@
+import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -20,6 +21,7 @@ async function owner() {
   const login = { email: randomUUID() + '@example.test', password: randomUUID() }
   await client.post('/api/auth/register').set(headers).send(login).expect(201)
   await client.get('/api/shop').expect(200)
+  await saveTestFaq(client, headers['X-CSRF-Token'])
   const widget = async (settings = {}, status = 200) => (await client.put('/api/widget').set(headers)
     .send({ enabled: true, faqIndexes: [0], ...settings }).expect(status)).body.widget
   const base = '/api/public/widgets/' + (await widget()).publicWidgetId

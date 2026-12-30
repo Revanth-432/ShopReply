@@ -9,6 +9,7 @@
     "test": "node scripts/checkTestDatabase.js && node --test --test-concurrency=2 \"test/*.test.js\"",
     "email:setup": "node scripts/setupEmail.js",
     "test:knowledge": "node --test test/knowledge-base.test.js",
+    "test:retrieval": "node --test test/chat-retrieval.test.js",
     "test:knowledge-gaps": "node --test test/knowledge-gaps.test.js",
     "test:pdf": "node --test test/pdf-extraction.test.js",
     "test:pdf-watch-route": "node --test test/pdf-watch-route.test.js",
