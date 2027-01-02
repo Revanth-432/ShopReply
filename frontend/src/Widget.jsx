@@ -17,6 +17,7 @@ export default function Widget({ widgetId }) {
   const [unavailable, setUnavailable] = useState(false)
   const [error, setError] = useState('')
   const [callbackEnabled, setCallbackEnabled] = useState(false)
+  const [intelligentChat, setIntelligentChat] = useState(false)
   const [appointmentEnabled, setAppointmentEnabled] = useState(false)
   const [appointmentAvailability, setAppointmentAvailability] = useState(false)
   const [availabilityServiceName, setAvailabilityServiceName] = useState('')
@@ -74,6 +75,7 @@ export default function Widget({ widgetId }) {
         if (!response.ok) throw new Error(payload.error || 'This chat is unavailable right now.')
         setShopName(payload.shopName)
         setCallbackEnabled(Boolean(payload.callbackRequestsEnabled))
+        setIntelligentChat(Boolean(payload.intelligentChat))
         setReplyEmailEnabled(Boolean(payload.replyEmailEnabled))
         setAppointmentEnabled(Boolean(payload.appointmentRequestsEnabled))
         setAppointmentAvailability(Boolean(payload.availabilityEnabled))
@@ -153,7 +155,7 @@ export default function Widget({ widgetId }) {
         ? `I couldn’t confirm that. Would you like to ask the team at ${payload.shopName}?`
         : `I couldn’t confirm that from ${payload.shopName}’s information. Try asking about a specific service or policy.`
       setMessages((current) => [...current, {
-        role: 'assistant', requestedService: payload.requestedService, catalogue: payload.catalogue, text: missing && !payload.unanswered ? fallback : payload.answer,
+        role: 'assistant', requestedService: payload.requestedService, catalogue: payload.catalogue, citations: payload.citations, text: missing && !payload.unanswered ? fallback : payload.answer,
         ...((missing || payload.handoffOffered) && canAsk ? { handoffQuestion: payload.handoffQuestion || submitted } : {}),
       }])
       const offer = payload.appointmentOffer
@@ -273,7 +275,8 @@ export default function Widget({ widgetId }) {
         {unavailable ? <div className="public-chat-state" role="status">{error || 'This chat is unavailable right now.'}</div> : <>
           <ChatMessages className="public-chat-messages" messages={messages} pending={isSending}>
             {isLoading && <p className="public-chat-state">Loading chat…</p>}
-            {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}>{message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <p>{message.text}</p>}{callbackEnabled && message.handoffQuestion && !conversation && !showCallbackForm && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
+            {intelligentChat && <small>Gemini may process your questions. Keep personal details out of chat.</small>}
+            {messages.map((message, index) => <div className={`public-message ${message.role}`} key={`${index}-${message.role}`}>{message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <p>{message.text}</p>}{message.citations?.length > 0 && <small className="chat-source">Source · {message.citations.join(' / ')}</small>}{callbackEnabled && message.handoffQuestion && !conversation && !showCallbackForm && <button className="public-callback-trigger" type="button" onClick={() => { setCallbackState(''); setCallbackError(''); idempotencyKey.current = ''; handoffToken.current = ''; setHandoffMode(true); setHandoffQuestion(message.handoffQuestion); setShowCallbackForm(true) }}>Ask a person</button>}</div>)}
             {isSending && <div className="public-message assistant"><p className="reply-wait" role="status"><span className="visually-hidden">Thinking…</span><i/><i/><i/></p></div>}
           </ChatMessages>
           {callbackEnabled && <div className="public-callback-area">

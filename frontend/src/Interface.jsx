@@ -112,7 +112,7 @@ export function Menu({ label, button, className='', children }) {
           requestAnimationFrame(() => root.current?.querySelector('.popover :is(a,button)')?.focus())
         }
       }}>{button}</button>
-    {open && <div className="popover" onClick={e => { if (e.target.closest('a, .exit')) setOpen(false) }}
+    {open && <div className="popover" onClick={e => { if (e.target.closest('a, .exit, [data-dismiss]')) setOpen(false) }}
       onKeyDown={e => {
         if (!['ArrowDown','ArrowUp'].includes(e.key)) return
         const list = [...e.currentTarget.querySelectorAll('a,button')]

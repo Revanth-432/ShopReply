@@ -257,7 +257,7 @@ test('availability-only checks tomorrow in the shop timezone and never books', a
   }), counts, serverNow, (messages, config) => {
     classifierInput = JSON.parse(messages[1].content)
     assert.ok(config.signal instanceof AbortSignal)
-    assert.equal(config.timeout, 4500)
+    assert.ok(config.timeout > 0 && config.timeout <= 4500)
   }).invoke('Is there a time tomorrow at 10?')
   assert.match(classifierInput.shopContext.serverLocalDate, /^2026-12-13$/)
   assert.equal(classifierInput.shopContext.timezone, 'Asia/Kolkata')

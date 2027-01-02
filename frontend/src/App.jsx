@@ -1,3 +1,4 @@
+import { useConversation } from './useConversation.js'
 import { ownerFetch as fetch, setOwnerEmail } from './ownerFetch.js'
 import { useChatMemory } from './useChatMemory.js'
 import { CatalogueResults, ChatMessages } from './ChatMessages.jsx'
@@ -17,7 +18,7 @@ import { copyrightYear, pageFor, routes } from './workspaceData.js'
 import LeadReview from './LeadReview.jsx'
 import KnowledgeGapsPage, { KnowledgeGapReview } from './KnowledgeGapsPage.jsx'
 import './Workspace.css'
-import { AuthExperience, AuthIcon } from './AuthExperience.jsx'
+import { SignIn } from './OwnerAuth.jsx'
 
 const Landing = lazy(() => import('./Landing.jsx'))
 const versionHeader = 'X-ShopReply-Shop-Version'
@@ -39,65 +40,6 @@ function normalizeFaqs(faqs = []) {
   return faqs
     .map((faq) => ({ question: faq.question.trim(), answer: faq.answer.trim() }))
     .filter((faq) => faq.question || faq.answer)
-}
-
-function SignIn({ mode, busy, error, onSubmit }) {
-  const [confirmation, confirm] = useState('')
-  const [showConfirm, toggle] = useState(false)
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [visible, setVisible] = useState(false)
-  const registering = mode === 'register'
-  function switchMode() {
-    onSubmit(null, 'switch', '', '', () => {
-      setVisible(false)
-      confirm('')
-      toggle(false)
-      window.location.hash = registering ? 'login' : 'register'
-    })
-  }
-
-  return (
-    <AuthExperience registering={registering} themePicker={<ThemePicker />}>
-      <form className="sr-form" aria-busy={busy} onSubmit={(event) => onSubmit(event, mode, email, password)}>
-        <h1 key={mode} id="sr-auth-title">{registering ? 'Create your account.' : 'Welcome back.'}</h1>
-        <p>{registering ? 'Bring your answers, enquiries and appointments together.' : 'Sign in to manage your shop and reply to customers.'}</p>
-        {error && <div className="auth-error" role="alert">{error}</div>}
-        <label htmlFor="auth-email">Email</label>
-        <div className="sr-field">
-          <input id="auth-email" type="email" autoComplete="email" placeholder="name@example.com" required value={email} onChange={(event) => setEmail(event.target.value)} />
-        </div>
-        <label htmlFor="auth-password">Password</label>
-        <div className="sr-field">
-          <input id="auth-password" type={visible ? 'text' : 'password'} autoComplete={registering ? 'new-password' : 'current-password'}
-            aria-describedby={registering ? 'sr-password-guide' : undefined} placeholder={registering ? 'Create a password' : 'Enter your password'}
-            minLength={8} required value={password} onChange={(event) => setPassword(event.target.value)} />
-          <button type="button" aria-label={visible ? 'Hide password' : 'Show password'} aria-controls="auth-password"
-            onClick={() => setVisible(!visible)}><AuthIcon name={visible ? 'hidden' : 'eye'} size={20} /></button>
-        </div>
-        {registering && <>
-          <small id="sr-password-guide">Use 8 to 128 characters. {password.length > 0 && password.length < 8 && (8-password.length)+' more required.'}</small>
-          <label htmlFor="confirm-password">Confirm password</label>
-          <div className="sr-field">
-            <input type={showConfirm ? 'text' : 'password'} id="confirm-password" required autoComplete="new-password"
-              placeholder="Repeat your password" value={confirmation} onChange={e => confirm(e.target.value)}
-              ref={node => { node?.setCustomValidity(confirmation && confirmation !== password ? 'Passwords must match.' : '') }}/>
-            <button type="button" aria-label={showConfirm ? 'Hide confirmation' : 'Show confirmation'} onClick={() => toggle(!showConfirm)}><AuthIcon name={showConfirm ? 'hidden' : 'eye'} size={20}/></button>
-          </div>
-          {confirmation && confirmation !== password && <small role="status">Passwords must match.</small>}
-        </>}
-        <button className="auth-submit" type="submit" disabled={busy}>
-          {busy ? 'Please wait…' : registering ? 'Create account' : 'Sign in'}
-        </button>
-        <div className="sr-switch-line">
-          {registering ? 'Already have an account?' : "Don't have an account?"}{' '}
-          <button className="auth-switch" type="button" disabled={busy} onClick={switchMode}>
-            {registering ? 'Sign in' : 'Create an account'}
-          </button>
-        </div>
-      </form>
-    </AuthExperience>
-  )
 }
 
 const pageHeadings = {
@@ -477,6 +419,8 @@ function EmbedWidgetPage({ csrfToken }) {
   const [enabled, setEnabled] = useState(false)
   const [replyEmailSetup, setReplyEmailSetup] = useState(null)
   const [callbackRequestsEnabled, setCallbackRequestsEnabled] = useState(false)
+  const [widgetAgentEnabled, setWidgetAgentEnabled] = useState(false)
+  const [agentAvailable, setAgentAvailable] = useState(false)
   const [appointmentRequestsEnabled, setAppointmentRequestsEnabled] = useState(false)
   const [shopTimezone, setShopTimezone] = useState('')
   const [availabilityEnabled, setAvailabilityEnabled] = useState(false)
@@ -511,6 +455,8 @@ function EmbedWidgetPage({ csrfToken }) {
         setSavedFaqs(normalizeFaqs(shopPayload.shop.faqs))
         setWidgetId(widgetPayload.widget.publicWidgetId)
         setEnabled(widgetPayload.widget.enabled)
+        setWidgetAgentEnabled(Boolean(widgetPayload.widget.widgetAgentEnabled))
+        setAgentAvailable(Boolean(widgetPayload.widget.agentAvailable))
         setReplyEmailSetup(widgetPayload.widget.replyEmailSetup)
         setCallbackRequestsEnabled(widgetPayload.widget.callbackRequestsEnabled)
         setAppointmentRequestsEnabled(widgetPayload.widget.appointmentRequestsEnabled)
@@ -548,7 +494,7 @@ function EmbedWidgetPage({ csrfToken }) {
       const response = await fetch('/api/widget', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken, [versionHeader]: version.current },
-        body: JSON.stringify({ enabled, faqIndexes: selectedFaqIndexes, callbackRequestsEnabled, appointmentRequestsEnabled, timezone: shopTimezone, availabilityEnabled, availabilityStaffName, availabilityServiceName, weeklyWorkingHours }),
+        body: JSON.stringify({ enabled, faqIndexes: selectedFaqIndexes, widgetAgentEnabled, callbackRequestsEnabled, appointmentRequestsEnabled, timezone: shopTimezone, availabilityEnabled, availabilityStaffName, availabilityServiceName, weeklyWorkingHours }),
       })
       const payload = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
@@ -602,6 +548,7 @@ function EmbedWidgetPage({ csrfToken }) {
         <form className="widget-settings-form" onSubmit={saveSettings}>
           <label className="widget-toggle"><input type="checkbox" checked={enabled} onChange={(event) => { setEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving} /><span><strong>Enable public widget</strong><small>Visitors can see published FAQs and approved Knowledge Base answers.</small></span></label>
           <h3>Customer permissions</h3>
+          <label className="widget-toggle"><input type="checkbox" checked={widgetAgentEnabled} onChange={(event) => { setWidgetAgentEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving || !enabled || (!agentAvailable && !widgetAgentEnabled)} /><span><strong>Enable intelligent chat</strong><small>{agentAvailable ? 'Gemini may process visitor questions and relevant published information. Only customer-visible catalogue items are included.' : 'Gemini is unavailable. The widget uses local search.'}</small></span></label>
           <label className="widget-toggle"><input type="checkbox" checked={callbackRequestsEnabled} onChange={(event) => { setCallbackRequestsEnabled(event.target.checked); setMessage(''); setError('') }} disabled={isSaving || !enabled} /><span><strong>Allow callback requests</strong><small>Visitors can submit their contact details for this request only.</small></span></label>
           {callbackRequestsEnabled && replyEmailSetup && <aside className="reply-email-note">
             <strong>Ask a person · Email replies</strong>
@@ -724,40 +671,18 @@ function LeadsPage({ csrfToken, onOpenConversation, recordId }) {
 }
 
 function OwnerConversationPage({ conversationId, csrfToken, onBack, onReview }) {
-  const [messages, setMessages] = useState([])
   const [text, setText] = useState('')
-  const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const idempotencyKey = useRef('')
   const [draftId, setDraftId] = useState('')
   const [selection, setSelection] = useState(null)
+  const { messages, setMessages, loading, loadError, refresh, listProps } = useConversation({
+    url: `/api/conversations/${conversationId}`, request: fetch, busy: sending,
+  })
   const visitors = messages.filter(message => message.sender === 'visitor')
   const latest = messages.at(-1)
   const questionId = selection ?? (latest?.sender === 'visitor' ? latest.id : '')
-
-  async function refresh() {
-    try {
-      const response = await fetch(`/api/conversations/${conversationId}`)
-      const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.error || 'Could not load the conversation.')
-      setMessages(payload.conversation?.messages || [])
-    } catch (loadError) { setError(loadError.message) }
-    finally { setLoading(false) }
-  }
-
-  useEffect(() => {
-    let active = true
-    fetch(`/api/conversations/${conversationId}`)
-      .then(async (response) => {
-        const payload = await response.json().catch(() => ({}))
-        if (!response.ok) throw new Error(payload.error || 'Could not load the conversation.')
-        if (active) setMessages(payload.conversation?.messages || [])
-      })
-      .catch((loadError) => { if (active) setError(loadError.message) })
-      .finally(() => { if (active) setLoading(false) })
-    return () => { active = false }
-  }, [conversationId])
 
   async function retryEmail(id) {
     setSending(true)
@@ -767,7 +692,7 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack, onReview }) 
         method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
       })
       if (!response.ok) throw new Error()
-      await refresh()
+      refresh()
     } catch { setError('Could not retry email. Refresh to check its status.') }
     finally { setSending(false) }
   }
@@ -801,9 +726,9 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack, onReview }) 
 
   return <div className="conversation-layout">
     <section className="setup-panel owner-conversation-panel" aria-label="Visitor conversation">
-      <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setLoading(true); setError(''); refresh() }} disabled={loading || sending}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
-      {error && <div className="api-alert" role="alert">{error}</div>}
-      <div className="owner-conversation-messages" aria-live="polite">{loading && !messages.length ? <p className="knowledge-empty">Loading conversation…</p> : messages.map((message) => <article className={`owner-conversation-message ${message.sender}`} key={message.id}><div><strong>{message.sender === 'owner' ? 'You' : 'Visitor'}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time></div><p>{message.text}</p>
+      <div className="conversation-toolbar"><button type="button" className="lead-conversation-link" onClick={onBack}>← Back to leads</button><button type="button" className="lead-next-action" onClick={() => { setError(''); refresh() }} disabled={loading || sending}>{loading ? 'Refreshing…' : 'Refresh'}</button></div>
+      {(error || loadError) && <div className="api-alert" role="alert">{error || loadError}</div>}
+      <div {...listProps} className="owner-conversation-messages" aria-live="polite">{loading && !messages.length ? <p className="knowledge-empty">Loading conversation…</p> : messages.map((message) => <article className={`owner-conversation-message ${message.sender}`} key={message.id}><div><strong>{message.sender === 'owner' ? 'You' : 'Visitor'}</strong><time dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleString()}</time></div><p>{message.text}</p>
         {message.sender === 'owner' && <small>
           {({ pending: 'Email pending', failed: 'Email failed', sent: 'Email accepted by provider' })[message.emailStatus] || 'Email not enabled'}
           {message.canRetryEmail && <button type="button" className="lead-conversation-link" disabled={sending} onClick={() => retryEmail(message.id)}>Retry email</button>}
@@ -816,7 +741,12 @@ function OwnerConversationPage({ conversationId, csrfToken, onBack, onReview }) 
       <form className="owner-conversation-form" onSubmit={send}>
         <label htmlFor="owner-reply">Reply</label>
         <textarea id="owner-reply" maxLength={2000} rows={3} value={text}
-          onChange={event => { idempotencyKey.current = ''; setText(event.target.value) }}
+          onChange={event => {
+            // Keep a draft linked to the question the owner started answering.
+            if (!text && selection === null) setSelection(questionId)
+            idempotencyKey.current = ''
+            setText(event.target.value)
+          }}
           placeholder="Write a plain-text reply…" disabled={sending} />
         {visitors.length > 0 && <label className="widget-toggle">
           <input type="checkbox" checked={Boolean(questionId)} disabled={sending || loading}
@@ -947,7 +877,6 @@ function App() {
   const [authChecked, setAuthChecked] = useState(false)
   const [csrfToken, setCsrfToken] = useState('')
   const [authError, setAuthError] = useState('')
-  const [authBusy, setAuthBusy] = useState(false)
   const [publicPage, setPublicPage] = useState(() => location.hash.slice(1))
   const [onboarding, setOnboarding] = useState(false)
   const [{ activePage, recordId, revision }, navigate] = useState(() => ({ activePage: pageFor(location.hash.slice(1)) }))
@@ -1065,40 +994,23 @@ function App() {
     return payload.csrfToken
   }
 
-  async function authenticate(event, mode, email, password, switchMode) {
-    if (mode === 'switch') { switchMode(); return }
-    event?.preventDefault()
-    setAuthBusy(true)
+  async function authenticate(payload) {
+    await refreshCsrf()
+    setUser(payload.user)
+    setOnboarding(payload.created === true)
+    setActivePage(pageFor(publicPage))
+    setActiveConversationId('')
     setAuthError('')
-    try {
-      const response = await fetch(`/api/auth/${mode}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-        body: JSON.stringify({ email, password }),
-      })
-      const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
-      await refreshCsrf()
-      setUser(payload.user)
-      setOnboarding(mode === 'register')
-      setActivePage(pageFor(publicPage))
-      setActiveConversationId('')
-      setAuthError('')
-      setLoadError('')
-      setSaveError('')
-      setSaveMessage('')
-      setDraftName('')
-      setSavedName('')
-      setSavedFaqs([])
-      setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
-      resetChat()
-      setUseAgentPreview(false)
-      setIsLoading(true)
-    } catch (error) {
-      setAuthError(error.message)
-    } finally {
-      setAuthBusy(false)
-    }
+    setLoadError('')
+    setSaveError('')
+    setSaveMessage('')
+    setDraftName('')
+    setSavedName('')
+    setSavedFaqs([])
+    setMessages([{ role: 'assistant', text: 'Hi there! 👋 I’m your shop assistant. What can I help you with today?' }])
+    resetChat()
+    setUseAgentPreview(false)
+    setIsLoading(true)
   }
 
   async function signOut() {
@@ -1213,7 +1125,7 @@ function App() {
       if (controller.signal.aborted) return
       if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`)
       const language = Object.hasOwn(privatePreviewReceipts, payload.replyLanguage) ? payload.replyLanguage : 'en'
-      setMessages((current) => [...current, { role: 'assistant', language, catalogue: payload.catalogue, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
+      setMessages((current) => [...current, { role: 'assistant', language, catalogue: payload.catalogue, citations: payload.citations, text: payload.agentMessage ? `${payload.answer}\n\n${payload.agentMessage}` : payload.answer }])
       if (payload.handoffOffered === true) {
         setHandoff({ question: submitted, language, idempotencyKey: crypto.randomUUID(), status: 'offered' })
       }
@@ -1244,8 +1156,9 @@ function App() {
 
   if (!authChecked) return <main className="boot" role="status">ShopReply</main>
   if (!user) {
-    if (['register','login'].includes(publicPage) || (Object.values(routes).includes(publicPage) && publicPage !== 'top')) {
-      return <SignIn mode={publicPage === 'register' ? 'register' : 'login'} busy={authBusy} error={authError} onSubmit={authenticate} />
+    if (['register','login','forgot'].includes(publicPage) || (Object.values(routes).includes(publicPage) && publicPage !== 'top')) {
+      const mode = ['register','forgot'].includes(publicPage) ? publicPage : 'login'
+      return <SignIn key={mode} mode={mode} csrf={csrfToken} initialError={authError} onSignedIn={authenticate}/>
     }
     return <Suspense fallback={<main className="boot" role="status">ShopReply</main>}><Landing/></Suspense>
   }
@@ -1360,7 +1273,7 @@ function App() {
                   {messages.map((message, index) => (
                     <div className={`message-row ${message.role}`} key={`${index}-${message.role}`}>
                       {message.role === 'assistant' && <span className="message-avatar"><Logo/></span>}
-                      {message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <div className="message-bubble" lang={message.language}>{message.text}</div>}
+                      {message.catalogue ? <CatalogueResults catalogue={message.catalogue} /> : <div className="message-bubble" lang={message.language}><span className="reply-copy">{message.text}</span>{message.citations?.length > 0 && <small className="chat-source">Source · {message.citations.join(' / ')}</small>}</div>}
                     </div>
                   ))}
                   {isTyping && <div className="message-row assistant"><span className="message-avatar"><Logo/></span><div className="message-bubble typing"><i /><i /><i /></div></div>}
@@ -1382,4 +1295,6 @@ function App() {
   )
 }
 
-export default App
+export default function OwnerRoot({resetToken}) {
+  return resetToken === undefined ? <App/> : <SignIn mode="reset" resetToken={resetToken}/>
+}

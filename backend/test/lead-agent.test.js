@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
@@ -38,8 +39,7 @@ test('the exact tour pricing inquiry produces a quote step and failures identify
 async function owner() {
   const client = request.agent(app)
   const csrf = (await client.get('/api/auth/csrf')).body.csrfToken
-  await client.post('/api/auth/register').set('X-CSRF-Token', csrf)
-    .send({ email: randomUUID() + '@example.test', password: randomUUID() }).expect(201)
+  await loginOwner(client, { 'X-CSRF-Token': csrf }, { email: randomUUID() + '@example.test', password: randomUUID() })
   await saveTestFaq(client, csrf)
   const { body } = await client.put('/api/widget').set('X-CSRF-Token', csrf)
     .send({ enabled: true, faqIndexes: [0], callbackRequestsEnabled: true }).expect(200)

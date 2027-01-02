@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -21,8 +22,7 @@ test('owner reply, CSRF recovery, private draft, publication and withdrawal', as
   const token = async agent => (await agent.get('/api/auth/csrf').expect('Cache-Control', 'no-store').expect(200)).body.csrfToken
   async function register(agent) {
     const initial = await token(agent)
-    await agent.post('/api/auth/register').set('X-CSRF-Token', initial)
-      .send({ email: key() + '@test.invalid', password: key() }).expect(201)
+    await loginOwner(agent, { 'X-CSRF-Token': initial }, { email: key() + '@test.invalid', password: key() })
     return token(agent)
   }
   const csrf = await register(owner)

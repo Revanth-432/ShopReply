@@ -2,6 +2,14 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <style>
+      /* Match the landing paper before the app's stylesheet has loaded. */
+      html:has(#root:empty), html:has(.boot), html:has(.motion-site) {
+        background: #f7f5f2;
+        color-scheme: light;
+        overflow-y: scroll;
+      }
+    </style>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>ShopReply</title>

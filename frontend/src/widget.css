@@ -45,6 +45,7 @@
 }
 .public-chat-messages { flex: 1 0 122px; }
 .public-chat-state { margin: auto; color: var(--secondary); text-align: center; padding: 14px; }
+.public-message .chat-source, .message-bubble .chat-source {display:block;margin-top:6px;font-size:12px;line-height:1.5;overflow-wrap:anywhere;color:var(--muted,currentColor)}
 .public-message { max-width: 88%; align-self: flex-start; }
 .public-message.user { align-self: flex-end; }
 .message-bubble { max-width: 84%; }

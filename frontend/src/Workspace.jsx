@@ -1,3 +1,4 @@
+import { AccountSecurity } from './OwnerAuth.jsx'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Icon, Menu, ThemePicker } from './Interface.jsx'
 import OwnerNotifications from './OwnerNotifications.jsx'
@@ -7,6 +8,7 @@ import { Plans } from './Plans.jsx'
 import { routes } from './workspaceData.js'
 
 export function OwnerNavbar({ name, email, csrfToken, activePage, signOut, onOpen, onActivity, go }) {
+  const [security, showSecurity] = useState(false)
   function link(page,label) {
     return <a aria-label={page==='preview'?'Chat Preview':undefined} title={page==='preview'?'Chat Preview':undefined} href={'#'+routes[page]} onClick={e => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
@@ -16,7 +18,7 @@ export function OwnerNavbar({ name, email, csrfToken, activePage, signOut, onOpe
   }
   const pages = <>{link('knowledge','Knowledge Base')}{link('catalogue','Catalogue')}{link('widget','Embed Widget')}</>
   const customers = <>{link('leads','Leads')}{link('appointments','Appointment Requests')}</>
-  return <header className="owner-header"><div>
+  return <><header className="owner-header"><div>
     <Menu className="compact" label="Open navigation" button={<Icon name="menu"/>}>
       {link('insights','Dashboard')}{pages}<small>Customers</small>{customers}
     </Menu>
@@ -32,11 +34,14 @@ export function OwnerNavbar({ name, email, csrfToken, activePage, signOut, onOpe
       <Menu label="Profile" className="profile" button={email[0].toUpperCase()}>
         <strong>{name}</strong><small>{email}</small>
         {link('dashboard',<><Icon name="shop"/>Business settings</>)}
+        <button type="button" data-dismiss onClick={()=>showSecurity(true)}>Account &amp; Security</button>
         <span>Appearance</span><ThemePicker/>
         <button className="exit" type="button" onClick={signOut}><Icon name="logout"/>Sign out</button>
       </Menu>
     </div>
   </div></header>
+  {security && <AccountSecurity name={name} csrf={csrfToken} onClose={()=>showSecurity(false)}/>}
+  </>
 }
 
 const fields = ['Business category', 'Short description', 'Location', 'Website URL', 'Opening hours', 'Products or services', 'Preferred language', 'Support information']

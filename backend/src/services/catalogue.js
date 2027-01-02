@@ -59,8 +59,9 @@ export function formatCataloguePrice(pricePaise) {
   return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: pricePaise % 100 ? 2 : 0 }).format(pricePaise / 100)
 }
 
-export async function searchPublishedCatalogue(shopId, { query, type, budget }) {
+export async function searchPublishedCatalogue(shopId, { query, type, budget }, customerOnly = false) {
   const filter = { shopId, published: true }
+  if (customerOnly) filter.customerVisible = true
   if (type) filter.type = type
   if (budget) {
     const paise = Math.round(budget.amount * 100)

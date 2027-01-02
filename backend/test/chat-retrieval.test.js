@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -11,7 +12,10 @@ import { clearVectorMemory } from '../src/services/localSearch.js'
 import { testDatabaseUri } from './database.js'
 
 const name = 'sr_retrieval_' + randomUUID().replaceAll('-', '')
+let clientNumber = 0
 before(async () => {
+  // Give each isolated shop its own simulated client IP for real rate limits.
+  app.set('trust proxy', 1)
   Object.assign(process.env, {
     SHOPREPLY_AGENT_ENABLED: 'true', SHOPREPLY_AGENT_GEMINI_API_KEY: 'test',
     SEMANTIC_MODEL_API_KEY: '', SHOPREPLY_WIDGET_PILOT_ENABLED: 'false',
@@ -28,9 +32,10 @@ const menu = readFileSync(new URL('./fixtures/shopreply-sample-salon-menu.pdf', 
 const date = new Date(Date.now() + 3 * 86400000).toISOString().slice(0,10)
 
 async function shop(alias, service) {
-  const client = request.agent(app)
+  const ip = '192.0.2.' + (++clientNumber)
+  const client = request.agent(app).set('X-Forwarded-For', ip)
   const csrf = { 'X-CSRF-Token': (await client.get('/api/auth/csrf')).body.csrfToken }
-  await client.post('/api/auth/register').set(csrf).send({ email: randomUUID() + '@example.test', password: randomUUID() }).expect(201)
+  await loginOwner(client, csrf, { email: randomUUID() + '@example.test', password: randomUUID() })
   const { body } = await client.put('/api/shop').set(csrf).send({
     shopName: alias, faqs: [{ question: 'What is your address?', answer: alias + ' Lane.' }, { question: 'Private code?', answer: 'Secret' }],
   }).expect(200)
@@ -44,7 +49,7 @@ async function shop(alias, service) {
   const chatId = randomBytes(16).toString('hex')
   const ask = async (question, surface = 'widget') => {
     const response = surface === 'widget'
-      ? await request(app).post(url).send({ question, chatId }).expect(200)
+      ? await request(app).post(url).set('X-Forwarded-For', ip).send({ question, chatId }).expect(200)
       : await client.post('/api/chat/preview').set(csrf).send({ question, chatId, agentMode: surface === 'agent' }).expect(200)
     return response.body
   }
@@ -166,4 +171,114 @@ test('evidence follow-ups use the current table and the private catalogue never 
   assert.match((await a.ask(list, 'agent')).answer, /Internal package/)
   assert.doesNotMatch((await a.ask(list)).answer, /Internal package/)
   assert.doesNotMatch((await a.ask(list, 'preview')).answer, /Internal package/)
+})
+
+const sheet = [
+  'Prices below are examples before tax and delivery.',
+  'Fabric | Common uses | GSM | INR/m | Min. (m) | Days',
+  'Cotton | Shirts, Bedding | 120 | 145 | 500 | 12',
+  'Organic Cotton | Shirts, Babywear | 150 | 210 | 500 | 14',
+  'Linen | Dresses, Curtains | 170 | 320 | 300 | 15',
+].join('\n')
+
+test('multi-column price lists use header units and exact names across all chat surfaces', async t => {
+  const model = t.mock.method(ChatGoogleGenerativeAI.prototype, 'withStructuredOutput', () => {
+    throw new Error('Table lookup must stay local')
+  })
+  const a = await shop('Mill', 'Consultation')
+  const b = await shop('Studio', 'Design')
+  const id = await a.add(sheet)
+  for (const surface of ['preview','agent','widget']) {
+    const ask = async question => (await a.ask(question, surface)).answer
+    const catalogue = await ask('Show me the catalogue')
+    assert.match(catalogue, /Cotton — ₹145 per metre.*Organic Cotton — ₹210 per metre/s)
+    assert.doesNotMatch(catalogue, /Babywear|500|GSM/)
+    const cotton = await ask('cotton price')
+    assert.match(cotton, /Cotton — ₹145 per metre.*before tax and delivery/s)
+    assert.doesNotMatch(cotton, /Organic|₹210/)
+    assert.match(await ask('How much is linen per metre?'), /Linen — ₹320 per metre/)
+    assert.match(await ask('What is the GSM of Cotton?'), /GSM: 120/)
+    assert.match(await ask('minimum order for organic cotton'), /Min. \(m\): 500/)
+    if (surface !== 'agent') assert.equal(await ask('Organic linen price'), noKnowledgeAnswer)
+  }
+  assert.equal(model.mock.callCount(), 0)
+  assert.equal((await b.ask('cotton price')).answer, noKnowledgeAnswer)
+  await a.client.patch('/api/knowledge-sources/'+id).set(a.csrf)
+    .send({ title:'Updated', content:sheet.replace('145','199') }).expect(200)
+  assert.match((await a.ask('cotton price','preview')).answer, /₹199/)
+  assert.match((await a.ask('cotton price','agent')).answer, /₹145/)
+  assert.doesNotMatch((await a.ask('Show catalogue')).answer, /199/)
+  await a.publish(id,false)
+  assert.equal((await a.ask('cotton price')).answer, noKnowledgeAnswer)
+})
+
+test('price table cannot override FAQs, switch units or guess from shifted or conflicting columns', async () => {
+  const lookup = (text, query='cotton price', faqs=[]) => answerFromPublishedShop(query, faqs, [published(text)])
+  assert.equal(await lookup(sheet, 'cotton price', [{question:'Cotton price',answer:'Ask for a quote.'}]), 'Ask for a quote.')
+  assert.match(await lookup(sheet, 'Cotton price per meter'), /₹145 per metre/)
+  assert.match(await lookup(sheet, 'How much does cotton cost per metre?'), /₹145 per metre/)
+  assert.equal(await lookup(sheet, 'How much is cotton per kg?'), null)
+  assert.equal(await lookup(sheet.replace('120 | 145', '120')), null)
+  assert.equal(await lookup(sheet.replace('GSM','INR/kg')), null)
+  assert.equal(await lookup(sheet + '\nCotton | Clothing | 110 | 190 | 200 | 8'), null)
+  assert.match(await lookup('Product | Price (INR/kg) | Stock\nRice | 80 | 12', 'rice price'), /Rice — ₹80 per kg/)
+})
+
+test('embedded PDF FAQ headings return their own answers, including wrapped lines', async () => {
+  const source = published(sheet + '\nFrequently asked questions\nThese examples are illustrative.\n' +
+    'What is the minimum order quantity?\nMinimums vary. Cotton starts at 500\nmetres per shade.\n' +
+    'Can I request samples?\nChoose Request Sample.\nOther information\nUnrelated content.')
+  const q = 'What is the minimum order quantity?'
+  assert.equal(await answerFromPublishedShop(q, [], [source]), 'Minimums vary. Cotton starts at 500 metres per shade.')
+  assert.equal(await answerFromPublishedShop('Can I request samples?', [], [source]), 'Choose Request Sample.')
+  assert.equal(await answerFromPublishedShop(q, [{question:q, answer:'See latest terms.'}], [source]), 'See latest terms.')
+  assert.equal(await answerFromPublishedShop('cotton price', [], [source]), await answerFromPublishedShop('cotton price', [], [published(sheet)]))
+})
+
+const fabricRates = sheet + '\nNylon | Sportswear, Bags | 90 | 155 | 800 | 10\nThe minimum applies to each shade.'
+
+test('quantity estimates use exact current rates and minimums, including follow-ups and visibility changes', async t => {
+  const model = t.mock.method(ChatGoogleGenerativeAI.prototype, 'withStructuredOutput', () => {
+    throw new Error('Unit arithmetic must stay local')
+  })
+  const a = await shop('Textiles', 'Design')
+  const b = await shop('Workshop', 'Repairs')
+  const id = await a.add(fabricRates)
+  await b.add(fabricRates.replace('155 | 800','175 | 100'))
+  for (const surface of ['agent','preview','widget']) {
+    const ask = async q => (await a.ask(q, surface)).answer
+    await ask('Show me the catalogue')
+    const reply = await ask('two metre nylon price')
+    assert.match(reply, /Nylon .*2 metres × ₹155 per metre = ₹310 .*below the minimum order of 800 metres per shade.*before tax and delivery/s)
+    assert.match(await ask('What about 2.5m?'), /Nylon .*₹387\.50/)
+    assert.match(await ask('Nylon price for 800 meters'), /₹1,24,000 .*Minimum order: 800/s)
+    assert.match(await ask('How much does 2m of organic cotton cost?'), /Organic Cotton .*₹420/)
+  }
+  assert.equal(model.mock.callCount(), 0)
+  assert.match((await b.ask('2 metres nylon price')).answer, /₹350 .*100 metres/s)
+  await a.client.patch('/api/knowledge-sources/'+id).set(a.csrf)
+    .send({ title:'New rates',content:fabricRates.replace('155 | 800','200 | 800') }).expect(200)
+  assert.match((await a.ask('2m nylon price','preview')).answer, /₹400/)
+  assert.match((await a.ask('2m nylon price')).answer, /₹310/)
+  await a.publish(id,false)
+  assert.equal((await a.ask('And 3 metres?')).answer, noKnowledgeAnswer)
+  assert.match((await b.ask('And 3 metres?')).answer, /₹525/)
+})
+
+test('quantity parsing preserves units, product qualifiers, FAQ precedence and safe rounding', async () => {
+  const ask = (q, text = fabricRates, faqs = []) => answerFromPublishedShop(q, faqs, [published(text)])
+  for (const q of ['nylon two metres price', 'price of 2m nylon', 'How much for two meters of Nylon?', 'How much would I pay for 2 mtrs of nylon?',
+    'If I buy 2 metres of nylon, how much will it cost?']) {
+    assert.match(await ask(q), /Nylon .*₹310/)
+  }
+  assert.match(await ask('twenty-five metres cotton price'), /₹3,625/)
+  assert.match(await ask('1.5 kg rice price', 'Food | INR/kg | Days\nRice | 80.01 | 1'), /₹120\.02/)
+  assert.match(await ask('3 pieces of soap price', 'Item | INR/pc\nSoap | 29'), /₹87/)
+  const question = 'two metre nylon price'
+  assert.equal(await ask(question, fabricRates, [{question,answer:'Check with the shop.'}]), 'Check with the shop.')
+  for (const q of ['2 kg nylon price','2m organic nylon price','0 metres nylon price','-2m nylon price','2m nylon price including tax']) {
+    assert.equal(await ask(q), null)
+  }
+  assert.equal(await ask(question, fabricRates.replace('INR/m','INR')), null)
+  assert.equal(await ask(question, fabricRates + '\n' + fabricRates.replace('155 | 800','165 | 800')), null)
 })

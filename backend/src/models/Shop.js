@@ -19,6 +19,10 @@ const knowledgeSourceSchema = new mongoose.Schema({
   content: { type: String, required: true, trim: true, maxlength: 20000 },
   published: { type: Boolean, default: false },
   publishedContent: { type: String, default: '' },
+  indexVersion: String,
+  indexState: { type: String, enum: ['queued','processing','ready','failed'] },
+  indexLease: Date,
+  indexedPassages: Number,
 }, { timestamps: true })
 
 const leadSchema = new mongoose.Schema({
@@ -125,6 +129,7 @@ const shopSchema = new mongoose.Schema({
   },
   publicWidgetId: { type: String, unique: true, sparse: true },
   widgetEnabled: { type: Boolean, default: false },
+  widgetAgentEnabled: { type: Boolean, default: false },
   publishedFaqKeys: { type: [String], default: [] },
   callbackRequestsEnabled: { type: Boolean, default: false },
   appointmentRequestsEnabled: { type: Boolean, default: false },

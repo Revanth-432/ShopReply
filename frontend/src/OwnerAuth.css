@@ -1,0 +1,52 @@
+.sr-auth:has(.owner-auth) .sr-account {
+  padding-block:clamp(20px,3.2vh,40px);
+  gap:24px;
+  width:min(86%,490px);
+}
+.sr-auth .owner-auth h1 {
+  font-size:clamp(54px,5.3vw,82px);
+  text-wrap:balance;
+  outline:none;
+}
+.sr-auth[data-register=true] .owner-auth h1 {font-size:clamp(50px,4.5vw,72px)}
+.sr-auth .owner-auth>p {margin:12px 0 22px;line-height:1.45;font-size:16px}
+.owner-auth .auth-divider {display:flex;align-items:center;gap:14px;color:var(--secondary);font-size:13px;margin:17px 0}
+.auth-divider:before,.auth-divider:after {content:"";background:var(--outline);height:1px;flex:1}
+.sr-auth .owner-auth label,.security-form label {margin:14px 0 6px}
+.sr-auth .owner-auth .auth-submit {margin-top:17px}
+.owner-auth .sr-switch-line {display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin:18px 0 0}
+.owner-auth .sr-switch-line a {font-weight:600}
+.google-off {width:100%;min-height:44px;background:var(--panel);font-size:15px}
+.google-off:disabled {opacity:1;color:var(--secondary);border:1px solid var(--border);font-weight:400}
+.google-choice {min-height:44px;display:grid;place-items:center}
+.google-choice iframe {display:block;border:0;width:100%;height:44px}
+.google-choice small {text-align:center}
+.sr-form .auth-row {display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;margin:10px 0}
+.sr-form .auth-row small {margin:0}
+.sr-form .auth-row .auth-switch,.sr-form .sr-switch-line .auth-switch {min-height:36px;font-size:14px}
+.sr-form .auth-check {display:flex;gap:9px;align-items:flex-start;font-size:14px;margin:14px 0;line-height:1.42;color:var(--secondary)}
+.sr-form .auth-row .auth-check {margin:0;align-items:center;min-height:36px}
+.auth-check input {width:17px;height:17px;min-height:17px;flex:none;margin:1px 0;accent-color:var(--action)}
+.sr-form #auth-code {font:600 26px/1.45 var(--display);letter-spacing:.34em;text-align:center;min-width:0;padding-left:1em;font-variant-numeric:tabular-nums}
+.security-form {--sr-paper:var(--panel);--sr-ink:var(--title);--sr-muted:var(--secondary);--sr-border:var(--outline)}
+.security-form section,.security-form form {padding-block:18px;border-bottom:1px solid var(--border)}
+.security-form section h3 {font-size:21px;letter-spacing:-.04em}
+.security-form section p {margin:8px 0;color:var(--secondary)}
+.security-form .save-button,.security-form section h3+button {margin-top:14px}
+.security-form #current-password {padding-right:54px}
+.security-form .auth-result {position:sticky;bottom:0;background:var(--panel);color:var(--link);z-index:1}
+.security-form .auth-result p:not(:empty) {padding:12px}
+@media(min-width:761px) and (max-height:820px) {
+  .sr-auth:has(.owner-auth) .sr-account {gap:16px;padding-block:17px}
+  .sr-auth .owner-auth h1,.sr-auth[data-register=true] .owner-auth h1 {font-size:clamp(46px,4.75vw,60px)}
+  .sr-auth .owner-auth>p {margin-bottom:16px}
+  .sr-auth .owner-auth .sr-field input {min-height:44px;padding-block:9px}
+  .sr-auth .owner-auth .auth-divider,.sr-auth .owner-auth .sr-switch-line {margin-block:10px}
+}
+@media(max-width:760px) {
+  .sr-auth:has(.owner-auth) .sr-account {width:min(90%,490px);gap:24px}
+  .sr-auth .owner-auth h1,.sr-auth[data-register=true] .owner-auth h1 {font-size:clamp(38px,11vw,58px)}
+  .sr-auth .owner-auth .auth-check,.sr-auth .owner-auth .auth-row .auth-switch {font-size:13px}
+  .owner-auth .auth-error {font-size:14px}
+}
+

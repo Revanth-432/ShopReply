@@ -58,11 +58,13 @@ function Outcomes() {
 let visited = false
 export default function Landing() {
   const root = useRef(null)
+  // A Strict Mode effect replay is still the same visit, even after a paint.
+  const playIntro = useRef(!visited)
   const [panel, explore] = useState(location.hash === '#demo' ? 'Chat demo' : null)
   useLayoutEffect(()=>{
-    const release = mountExhibit(root.current, !visited)
-    const frame = requestAnimationFrame(()=>{ visited=true })
-    return ()=>{ cancelAnimationFrame(frame); release() }
+    const release = mountExhibit(root.current, playIntro.current)
+    visited = true
+    return release
   },[])
   return <>
     <div ref={root} className="motion-site">

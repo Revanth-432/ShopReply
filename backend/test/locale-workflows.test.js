@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { testDatabaseUri } from './database.js'
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -16,7 +17,7 @@ let a, b
 async function setup(second) {
   const client = request.agent(app)
   const headers = { 'X-CSRF-Token': (await client.get('/api/auth/csrf')).body.csrfToken }
-  await client.post('/api/auth/register').set(headers).send({ email: key() + '@example.test', password: key() }).expect(201)
+  await loginOwner(client, headers, { email: key() + '@example.test', password: key() })
   const shopName = second ? 'Test B' : 'Test A'
   const faqs = [
     { question: 'What are your opening hours?', answer: second ? 'Open Monday to Friday, 9 am to 6 pm.' : 'Open Monday to Saturday, 10 am to 2 pm.' },

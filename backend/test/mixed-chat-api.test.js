@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -20,7 +21,7 @@ test('Romanized Telugu and Hindi with existing catalogue and knowledge data', as
   async function setup() {
     const agent = request.agent(app)
     const headers = { 'X-CSRF-Token': (await agent.get('/api/auth/csrf')).body.csrfToken }
-    await agent.post('/api/auth/register').set(headers).send({ email: key() + '@example.test', password: key() }).expect(201)
+    await loginOwner(agent, headers, { email: key() + '@example.test', password: key() })
     await agent.put('/api/shop').set(headers).send({ shopName: 'Test Salon', faqs: [
       { question: 'What are your opening hours?', answer: 'Open from 10 to 7. Closed on Sundays.' },
       { question: 'What are your payment options?', answer: 'We accept cash and UPI.' },

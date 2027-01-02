@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -23,8 +24,7 @@ after(async () => {
 async function register(shopName) {
   const client = request.agent(app)
   const headers = { 'X-CSRF-Token': (await client.get('/api/auth/csrf')).body.csrfToken }
-  await client.post('/api/auth/register').set(headers)
-    .send({ email: randomUUID() + '@example.test', password: randomUUID() }).expect(201)
+  await loginOwner(client, headers, { email: randomUUID() + '@example.test', password: randomUUID() })
   const read = async () => (await client.get('/api/shop').expect(200)).body.shop
   const save = (faqs, status = 200) => client.put('/api/shop').set(headers).send({ shopName, faqs }).expect(status)
   const preview = async question => (await client.post('/api/chat/preview').set(headers).send({ question }).expect(200)).body.answer

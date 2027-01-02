@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { alertSettings, requestAlertCode, sendOwnerAlert, verifyAlertCode } from './services/ownerAlerts.js'
 import { appointmentTokenHash, notificationView, notifyDecision, prepareNotification, receiptToken, verifyAppointmentEmail } from './services/appointmentEmail.js'
 import { digest as hashConversationToken, deliver, deliveryView, emailConfiguration, invite, resendVerification, verification, verificationView, verify } from './services/conversationEmail.js'
-import bcrypt from 'bcryptjs'
+import { installOwnerAuth } from './services/ownerAuth.js'
+import AuthChallenge from './models/AuthChallenge.js'
 import MongoStore from 'connect-mongo'
 import dotenv from 'dotenv'
 import express from 'express'
@@ -21,10 +22,18 @@ import User from './models/User.js'
 import { draftFollowUp, LeadReview, loadCallbackExcerpt, suggestLead, validLeadEdit } from './services/leadAgent.js'
 import { chatGraph } from './services/chatGraph.js'
 import { mixedQuestion } from './services/mixedChat.js'
+import { benefitConditions, collectEvidence, corroboratedPolicy, introduction } from './services/previewReasoning.js'
+import { hybridEvidence } from './services/multilingualSearch.js'
+import { reviewPolicy, rewriteQuestion, citationsFor, matchingTopic, policyConflict } from './services/policySearch.js'
+import { chatUsage, readChatUsage } from './services/chatUsage.js'
+import { scheduleIndexing, indexSummary } from './services/publicationIndex.js'
+import { replyWording } from './services/ownerAgentLanguage.js'
+import { businessTurn, suggestRate, combinedFacts, statedUse } from './services/businessReasoning.js'
+import { priceSubject } from './services/businessFacts.js'
 import { CatalogueItemInput, searchPublishedCatalogue } from './services/catalogue.js'
 import { approvedSummaryMessages, ConversationSummaryInput, loadSummaryExcerpt, summarizeReviewedExcerpt } from './services/conversationSummary.js'
 import { createKnowledgeGapOffer, KnowledgeGapInput, recordKnowledgeGap, reviewGapQuestion, validKnowledgeGapOffer } from './services/knowledgeGaps.js'
-import { answerFromPublishedShop, answerFromShop, publishedTextAnswer } from './services/knowledgeSearch.js'
+import { answerFromPublishedShop, answerFromShop, publishedTextAnswer, noKnowledgeAnswer } from './services/knowledgeSearch.js'
 import { createOwnerAgent, runOwnerAgentWithFallback } from './services/ownerAgent.js'
 import { createWidgetPilot, pilotReason } from './services/widgetPilot.js'
 import { extractPdf, PdfUploadError, pdfUploadMessage } from './services/extractPdfText.js'
@@ -82,7 +91,7 @@ const sessionOptions = {
   resave: false,
   saveUninitialized: false,
   store: sessionStore,
-  cookie: { httpOnly: true, sameSite: 'lax', secure: secureCookie, maxAge: 7 * 24 * 60 * 60 * 1000 },
+  cookie: { httpOnly: true, sameSite: 'lax', secure: secureCookie },
 }
 app.use(session(sessionOptions))
 
@@ -91,14 +100,26 @@ function databaseUnavailableMessage() {
   return 'MongoDB is not connected. Check MONGODB_URI in backend/.env and confirm the database is reachable.'
 }
 
+let storesReady = false
+
 function requireDatabase(req, res, next) {
-  if (mongoose.connection.readyState !== 1) return res.status(503).json({ error: databaseUnavailableMessage() })
+  if (!storesReady || mongoose.connection.readyState !== 1) return res.status(503).json({ error: databaseUnavailableMessage() })
   next()
 }
 
-function requireOwner(req, res, next) {
-  if (!req.session?.ownerId) return res.status(401).json({ error: 'Sign in to access your shop.' })
-  next()
+async function sessionUser(req) {
+  if (!req.session?.ownerId || req.session.expiresAt <= Date.now()) return null
+  const user = await User.findById(req.session.ownerId)
+  return user && user.sessionVersion === (req.session.version ?? 0) ? user : null
+}
+
+async function requireOwner(req, res, next) {
+  try {
+    if (req.session?.ownerId && mongoose.connection.readyState !== 1) return requireDatabase(req,res,next)
+    req.owner = await sessionUser(req)
+    if (!req.owner) return res.status(401).json({ error: 'Sign in to access your shop.' })
+    next()
+  } catch (error) { next(error) }
 }
 
 function validCsrfCookie(req) {
@@ -444,6 +465,8 @@ function serializeOwnerWidget(shop) {
     publicWidgetId: shop.publicWidgetId,
     replyEmailSetup: emailConfiguration(process.env, app.locals.mailTransport),
     enabled: Boolean(shop.widgetEnabled),
+    widgetAgentEnabled: Boolean(shop.widgetAgentEnabled),
+    agentAvailable: publicAgentAvailable(readOwnerAgentConfiguration()),
     callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
     appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled),
     availabilityEnabled: Boolean(shop.availabilityEnabled),
@@ -476,10 +499,18 @@ function serializeShop(shop) {
   return { id: shop.id, shopName: shop.shopName, faqs: shop.faqs.map(({ question, answer }) => ({ question, answer })) }
 }
 
-function setSessionOwner(req, user) {
+function setSessionOwner(req, user, remember = false, method) {
   return new Promise((resolveSession, rejectSession) => {
     req.session.regenerate((error) => {
       if (error) return rejectSession(error)
+      const now = Date.now()
+      const duration = remember ? 30 * 86400000 : 12 * 3600000
+      req.session.cookie.maxAge = remember ? duration : null
+      req.session.remember = remember
+      req.session.authenticatedAt = now
+      req.session.authMethod = method
+      req.session.expiresAt = now + duration
+      req.session.version = user.sessionVersion
       req.session.ownerId = user.id
       req.session.email = user.email
       req.session.save((saveError) => saveError ? rejectSession(saveError) : resolveSession())
@@ -594,8 +625,13 @@ const assistedAppointmentLimiter = rateLimit({
 })
 
 app.get('/api/health', (req, res) => {
-  const connected = mongoose.connection.readyState === 1
+  const connected = storesReady && mongoose.connection.readyState === 1
   res.json({ status: 'ok', database: connected ? 'connected' : 'not connected', ...(!connected && { message: databaseUnavailableMessage() }) })
+})
+
+app.use('/api/auth', (req,res,next) => {
+  res.set('Cache-Control','no-store')
+  next()
 })
 
 app.get('/api/auth/csrf', (req, res) => {
@@ -616,50 +652,26 @@ app.get('/api/auth/csrf', (req, res) => {
   res.json({ csrfToken })
 })
 
-app.get('/api/auth/me', (req, res) => {
-  if (!req.session?.ownerId) return res.json({ user: null })
-  res.json({ user: { email: req.session.email } })
-})
-
-app.post('/api/auth/register', loginLimiter, requireCsrf, requireDatabase, async (req, res) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
-  const password = req.body?.password
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ error: 'Enter a valid email address.' })
-  if (typeof password !== 'string' || password.length < 8 || password.length > 128) return res.status(400).json({ error: 'Password must be between 8 and 128 characters.' })
+app.get('/api/auth/me', async (req, res, next) => {
   try {
-    const passwordHash = await bcrypt.hash(password, 12)
-    const user = await User.create({ email, passwordHash })
-    await setSessionOwner(req, user)
-    res.status(201).json({ user: { email: user.email } })
-  } catch (error) {
-    if (error?.code === 11000) return res.status(409).json({ error: 'An account with that email already exists.' })
-    console.error('Could not create owner account.')
-    res.status(503).json({ error: 'Could not create your account. Please try again.' })
-  }
+    const user = await sessionUser(req)
+    res.json({ user: user ? { email: user.email } : null })
+  } catch (error) { next(error) }
 })
 
-app.post('/api/auth/login', loginLimiter, requireCsrf, requireDatabase, async (req, res) => {
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
-  const password = req.body?.password
+async function endSession(req,res) {
+  await new Promise((resolve, reject) => req.session.destroy(error => error ? reject(error) : resolve()))
+  res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: secureCookie })
+  res.clearCookie(csrfCookieName, { httpOnly: false, sameSite: 'lax', secure: secureCookie, path: '/' })
+}
+
+installOwnerAuth(app, { requireOwner, requireCsrf, requireDatabase, loginLimiter, setSessionOwner, endSession })
+
+app.post('/api/auth/logout', requireCsrf, requireOwner, async (req, res, next) => {
   try {
-    const user = await User.findOne({ email })
-    const matches = user && typeof password === 'string' && await bcrypt.compare(password, user.passwordHash)
-    if (!matches) return res.status(401).json({ error: 'Email or password is incorrect.' })
-    await setSessionOwner(req, user)
-    res.json({ user: { email: user.email } })
-  } catch (error) {
-    console.error('Could not sign in owner.')
-    res.status(503).json({ error: 'Could not sign in right now. Please try again.' })
-  }
-})
-
-app.post('/api/auth/logout', requireCsrf, requireOwner, (req, res, next) => {
-  req.session.destroy((error) => {
-    if (error) return next(error)
-    res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: secureCookie })
-    res.clearCookie(csrfCookieName, { httpOnly: false, sameSite: 'lax', secure: secureCookie, path: '/' })
-    res.json({ ok: true })
-  })
+    await endSession(req,res)
+    res.json({ ok:true })
+  } catch (error) { next(error) }
 })
 
 app.get('/api/shop/warnings', requireOwner, requireDatabase, async (req, res) => {
@@ -830,6 +842,8 @@ app.get('/api/widget', requireOwner, requireDatabase, async (req, res) => {
 
 app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, res) => {
   const { enabled, faqIndexes, callbackRequestsEnabled, appointmentRequestsEnabled, timezone, availabilityEnabled, availabilityStaffName, availabilityServiceName, weeklyWorkingHours } = req.body || {}
+  const { widgetAgentEnabled } = req.body || {}
+  if (widgetAgentEnabled !== undefined && typeof widgetAgentEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether to enable intelligent chat.' })
   if (typeof enabled !== 'boolean') return res.status(400).json({ error: 'Choose whether the widget is enabled.' })
   if (callbackRequestsEnabled !== undefined && typeof callbackRequestsEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether callback requests are enabled.' })
   if (appointmentRequestsEnabled !== undefined && typeof appointmentRequestsEnabled !== 'boolean') return res.status(400).json({ error: 'Choose whether appointment requests are enabled.' })
@@ -863,7 +877,7 @@ app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, r
     if (nextAvailability && (!nextAppointmentSetting || !nextStaffName || !nextServiceName || !isValidTimeZone(nextTimezone) || !validatedHours.value.some((row) => row.enabled))) return res.status(400).json({ error: 'Enable appointment requests and set a service, staff member, timezone, and at least one working day before enabling availability.' })
     const shop = await Shop.findOneAndUpdate(
       shopSnapshot(ownerShop),
-      { $set: { widgetEnabled: enabled, publishedFaqKeys, callbackRequestsEnabled: nextCallbackSetting, appointmentRequestsEnabled: nextAppointmentSetting, timezone: nextTimezone, availabilityEnabled: nextAvailability, availabilityStaffName: nextStaffName, availabilityServiceName: nextServiceName, weeklyWorkingHours: validatedHours.value } },
+      { $set: { widgetEnabled: enabled, ...(widgetAgentEnabled !== undefined && { widgetAgentEnabled }), publishedFaqKeys, callbackRequestsEnabled: nextCallbackSetting, appointmentRequestsEnabled: nextAppointmentSetting, timezone: nextTimezone, availabilityEnabled: nextAvailability, availabilityStaffName: nextStaffName, availabilityServiceName: nextServiceName, weeklyWorkingHours: validatedHours.value } },
       { returnDocument: 'after', runValidators: true },
     )
     if (!shop) return staleShop(res)
@@ -872,6 +886,17 @@ app.put('/api/widget', requireOwner, requireCsrf, requireDatabase, async (req, r
   } catch (error) {
     console.error('Could not save owner widget settings.')
     res.status(503).json({ error: 'Could not save widget settings. Please try again.' })
+  }
+})
+
+app.get('/api/insights/chat', requireOwner, requireDatabase, async (req, res) => {
+  res.set('Cache-Control', 'no-store')
+  try {
+    const shop = await Shop.findOne({ownerId:req.session.ownerId})
+      .select('knowledgeSources.published knowledgeSources.indexState knowledgeSources.indexedPassages').lean()
+    res.json({ index:indexSummary(shop || {}), ...await readChatUsage(shop?._id) })
+  } catch {
+    res.status(503).json({error:'Could not load chat activity.'})
   }
 })
 
@@ -1399,6 +1424,9 @@ app.patch('/api/knowledge-sources/:sourceId/publication', requireOwner, requireC
     const currentContent = currentSource.content
     const published = req.body.published
     const setValues = { 'knowledgeSources.$.published': published, 'knowledgeSources.$.publishedContent': published ? currentContent : '' }
+    setValues['knowledgeSources.$.indexVersion'] = randomBytes(16).toString('hex')
+    setValues['knowledgeSources.$.indexState'] = 'queued'
+    setValues['knowledgeSources.$.indexedPassages'] = 0
     if (currentSource.fromReply) {
       if (published && (req.body.title !== currentSource.title || req.body.content !== currentContent)) {
         return res.status(409).json({ error: 'Review the latest question and answer before publishing.' })
@@ -1412,6 +1440,7 @@ app.patch('/api/knowledge-sources/:sourceId/publication', requireOwner, requireC
     )
     const source = shop?.knowledgeSources.find((item) => item._id.toString() === req.params.sourceId)
     if (!source) return res.status(409).json({ error: 'This source changed while you were publishing it. Refresh and try again.' })
+    if (published) scheduleIndexing()
     res.json({ source: serializeKnowledgeSource(source) })
   } catch (error) {
     console.error('Could not change owner knowledge source publication.')
@@ -1475,27 +1504,146 @@ function withAppointmentOffer(shop, result) {
   return result
 }
 
-function createShopOwnerAgent(shop, apiKey, modelName, timeoutMs, trace, read) {
-  const configuredService = shop.availabilityServiceName?.trim() || ''
+function publicAgentAvailable(config) {
+  return config.enabled && config.apiKeyConfigured && process.env.SHOPREPLY_PUBLIC_AGENT_ENABLED !== 'false'
+}
+
+function containsPrivateDetails(text) {
+  return /[^\s@]+@[^\s@]+|(?:\+?\d[ ().-]*){9,}|\b(?:order|tracking|reference)\s*(?:number|id|no\.?|#)\s*[\w-]+/i.test(text)
+}
+
+// Build both AI surfaces from the same published snapshot and server-owned visibility.
+function sharedChat(shop, config, { faqs, sources, trace, surface }) {
+  const customerOnly = surface === 'widget'
+  const usage = chatUsage(shop._id, surface, trace, config.modelName)
+  const publishedItems = { shopId: shop._id, published: true, ...(customerOnly && { customerVisible: true }) }
+  // Share one bounded read only within this request, including multi-part quotes.
+  let catalogueRead
+  const getItems = () => catalogueRead ??= CatalogueItem.find(publishedItems).select('name type pricePaise description -_id')
+    .sort({ name: 1, _id: 1 }).limit(100).lean().exec()
+  const calculate = (question, memory) => businessTurn({ question:rewriteQuestion(question), memory, faqs, sources, getItems })
+  const describeShop = async () => introduction(shop, await CatalogueItem.exists(publishedItems),
+    !customerOnly || shop.callbackRequestsEnabled)
+  const agent = async (original, read, complex) => {
+    const { question, language } = mixedQuestion(original)
+    const localQuery = language ? question : rewriteQuestion(question)
+    trace.rewritten = question !== localQuery
+    // A qualified benefit cannot pass the evidence validator if a required
+    // condition occurs nowhere in the published material. Avoid a model call.
+    const required = benefitConditions(localQuery)
+    if (!complex && !language && required.length >= 2 && /^(?:do you|is|are|does)\b/i.test(localQuery)) {
+      const texts = [...faqs.map(f=>f.answer), ...sources.filter(s=>s.published).map(s=>s.publishedContent)]
+      if (!texts.some(text=>required.every(pattern=>pattern.test(text)))) {
+        const items = await getItems()
+        if (!items.some(item=>required.every(pattern=>pattern.test(item.name+' '+item.description)))) {
+          trace.retrieval='unsupported_conditions'
+          return {answer:noKnowledgeAnswer, unanswered:true, knowledgeGapOffered:true}
+        }
+      }
+    }
+    const first = await read(localQuery)
+    const simple = !complex && !language && !/\b(?:book|appointment|slot|tomorrow|translate|reply|language)\b/i.test(original)
+    if (simple && first && !priceSubject(localQuery) && policyConflict(first,sources,faqs)) {
+      trace.conflict=true
+      return {answer:noKnowledgeAnswer,unanswered:true}
+    }
+    if (first && !language && trace.retrieval === 'fact' && priceSubject(localQuery)) {
+      return { answer: first, replyLanguage: 'en' }
+    }
+    if (first && simple && ['direct', 'faq', 'fact', 'passage'].includes(trace.retrieval)) {
+      return { answer: first, replyLanguage: 'en' }
+    }
+    if (complex && !language && !trace.conflict) {
+      const combined = combinedFacts(localQuery, faqs, sources)
+      if (combined) {
+        trace.retrieval = 'combined'
+        return { answer: combined, replyLanguage: 'en' }
+      }
+    }
+    const search = async query => {
+      if (first || trace.conflict || trace.incomplete || query === localQuery) return first
+      return read(query)
+    }
+    const reviewMatch = complex || (!language && (!first || trace.retrieval === 'vector'))
+    let localPolicy, reviewed=false
+    const getEvidence = async (rewrites, match, deadline) => {
+      trace.directPolicy=false
+      trace.compactPolicy=false
+      const candidates = []
+      let semanticRanking
+      const lexical = collectEvidence({
+        candidates,
+        faqs, sources, queries: [localQuery, ...rewrites], first: first || match,
+        items: await getItems(),
+      })
+      const hybrid = await hybridEvidence(lexical, candidates, localQuery, {
+        shopId: shop._id, visibility: 'published', deadline: deadline - 700, trace,
+        onRanking(ranking) {
+          semanticRanking = ranking
+          if (simple && trace.retrieval === 'vector' && !trace.conflict && !trace.incomplete) {
+            localPolicy = corroboratedPolicy(localQuery, first, ranking)
+          }
+        },
+      })
+      // An explicit search rewrite can point to a product or a price row
+      // even when the original question reads like a shop policy.
+      if (rewrites.length || !simple || trace.conflict || trace.incomplete) return hybrid
+      const review=await reviewPolicy(localQuery,sources,hybrid,deadline-500,semanticRanking)
+      reviewed=true
+      if(review.fallback) localPolicy=review.fallback
+      if (review.compact) {
+        trace.compactPolicy=true
+        const allowed=review.rows.filter(row=>!policyConflict(row.answer || row.text,sources,faqs))
+        if (review.direct && allowed[0]?.text===review.fallback) trace.directPolicy=true
+        return allowed
+      }
+      return review.rows
+    }
+    if (containsPrivateDetails(original)) return { answer: 'Please ask without including personal contact or order details.' }
+    return runOwnerAgentWithFallback(
+      { invoke: () => createShopOwnerAgent(shop, config, {
+        trace, usage, customerOnly, read: search, describeShop, getEvidence, reviewMatch,
+      }).invoke(original) },
+      async () => {
+        if (simple && !reviewMatch && first) return first
+        if (trace.conflict || trace.incomplete || trace.stage==='validation') return noKnowledgeAnswer
+        if (!reviewed && simple && !localPolicy) {
+          localPolicy=(await reviewPolicy(localQuery,sources,[],Date.now()+450)).fallback
+        }
+        if (localPolicy && !policyConflict(localPolicy,sources,faqs)) {
+          trace.localReview=true
+          return localPolicy
+        }
+        return (!trace.capped && statedUse(localQuery, sources)) || noKnowledgeAnswer
+      },
+    )
+  }
+  return { agent, describeShop, usage, calculate, topicAnswer: question => matchingTopic(question,faqs),
+    suggest: question => suggestRate(question, sources, getItems) }
+}
+
+function createShopOwnerAgent(shop, { apiKey, modelName, timeoutMs }, { trace, read, describeShop, getEvidence, reviewMatch, usage, customerOnly }) {
+  const allowSlots = !customerOnly || (shop.appointmentRequestsEnabled && shop.availabilityEnabled)
+  const configuredService = allowSlots ? shop.availabilityServiceName?.trim() || '' : ''
   const validTimezone = isValidTimeZone(shop.timezone) ? shop.timezone : ''
   const agentTimezone = validTimezone || 'UTC'
   return createOwnerAgent({
-    model: new ChatGoogleGenerativeAI({
+    model: usage.wrap(new ChatGoogleGenerativeAI({
       apiKey,
       model: modelName,
       temperature: 0,
       maxOutputTokens: 256,
       maxRetries: 0,
-    }),
-    trace, timezone: agentTimezone,
+    })),
+    trace, timezone: agentTimezone, describeShop, getEvidence, reviewMatch,
     serviceName: configuredService,
     timeoutMs,
     searchKnowledge: async query => {
       const answer = await read(query)
       return { found: Boolean(answer), answer: answer || null }
     },
-    searchCatalogue: async (query) => searchPublishedCatalogue(shop._id, query),
-    checkAvailability: async (args) => checkShopAvailability(shop, args),
+    searchCatalogue: async (query) => searchPublishedCatalogue(shop._id, query, customerOnly),
+    checkAvailability: async (args) => allowSlots ? checkShopAvailability(shop, args) : { status: 'clarification', reason: 'noService' },
   })
 }
 
@@ -1515,27 +1663,18 @@ app.post('/api/chat/preview', requireOwner, chatPreviewLimiter, optionalOwnerAge
     const configured = outcome === 'configured'
     const { faqs, sources } = publishedKnowledge(shop)
     const exact = exactFaq(configured ? faqs : shop.faqs, question)
+    const shared = configured ? sharedChat(shop, config, { faqs, sources, trace, surface: 'agent' }) : {}
     const result = withAppointmentOffer(shop, await chatGraph({
-      surface: configured ? 'agent' : 'preview', shop, question, trace, exact,
+      surface: configured ? 'agent' : 'preview', shop, question, trace, exact, ...shared,
       scope: (configured ? 'agent:' : 'preview:') + req.sessionID, chatId: req.body.chatId,
       checkAvailability: (args, now) => checkShopAvailability(shop, args, now),
       knowledge: query => configured
         ? answerFromPublishedShop(query, faqs, sources, { shopId: shop._id, trace })
         : answerFromShop(query, shop, undefined, diagnosticId, trace),
-      agent: configured && (async (original, read) => {
-        const localQuery = mixedQuestion(original).question
-        const search = async query => {
-          const originalAnswer = exact || await read(localQuery)
-          if (originalAnswer || trace.conflict || query === localQuery) return originalAnswer
-          return read(query)
-        }
-        return runOwnerAgentWithFallback(
-          { invoke: () => createShopOwnerAgent(shop, config.apiKey, config.modelName, config.timeoutMs, trace, search).invoke(original) },
-          async () => exact || await read(localQuery) || 'I don’t have that information yet.',
-        )
-      }),
     }))
     if (agentRequested) {
+      await shared.usage?.record(result)
+      if (configured) citationsFor(result,faqs,sources,trace)
       result.agentStatus = configured ? (result.agentStatus === 'unavailable' ? 'agent_failure' : 'used') : outcome
       reportOwnerAgentDiagnostic(res, diagnosticId, result.agentStatus, config, trace)
       if (!configured) {
@@ -1561,9 +1700,10 @@ app.get('/api/public/widgets/:widgetId', publicWidgetLimiter, requireDatabase, a
   const { widgetId } = req.params
   if (!widgetIdPattern.test(widgetId)) return res.status(404).json({ error: publicWidgetUnavailable })
   try {
-    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone')
+    const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true }).select('shopName widgetAgentEnabled callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
     res.json({ shopName: shop.shopName, callbackRequestsEnabled: Boolean(shop.callbackRequestsEnabled),
+      ...(shop.widgetAgentEnabled && publicAgentAvailable(readOwnerAgentConfiguration()) && { intelligentChat: true }),
       ...(shop.callbackRequestsEnabled && { replyEmailEnabled: emailConfiguration(process.env, app.locals.mailTransport).ready }), appointmentRequestsEnabled: Boolean(shop.appointmentRequestsEnabled), availabilityEnabled: Boolean(shop.availabilityEnabled), ...(shop.availabilityEnabled ? { availabilityServiceName: shop.availabilityServiceName || '' } : {}), timezone: shop.timezone || '' })
   } catch (error) {
     console.error('Could not load public widget.')
@@ -1928,17 +2068,20 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
   if (question.length > 500) return res.status(400).json({ error: 'Questions can be up to 500 characters.' })
   try {
     const shop = await Shop.findOne({ publicWidgetId: widgetId, widgetEnabled: true })
-      .select('shopName faqs publishedFaqKeys knowledgeSources.published knowledgeSources.publishedContent knowledgeSources.fromReply knowledgeSources.publishedQuestion callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone weeklyWorkingHours reservedSlots.slotStart')
+      .select('shopName widgetAgentEnabled faqs publishedFaqKeys knowledgeSources.published knowledgeSources.publishedContent knowledgeSources.fromReply knowledgeSources.publishedQuestion callbackRequestsEnabled appointmentRequestsEnabled availabilityEnabled availabilityServiceName timezone weeklyWorkingHours reservedSlots.slotStart')
     if (!shop) return res.status(404).json({ error: publicWidgetUnavailable })
     const { faqs, sources } = publishedKnowledge(shop)
     const trace = {}
+    const config = readOwnerAgentConfiguration()
+    const shared = shop.widgetAgentEnabled && publicAgentAvailable(config)
+      ? sharedChat(shop, config, { faqs, sources, trace, surface: 'widget' }) : {}
     const result = await chatGraph({
-      surface: 'widget', shop, scope: 'widget:' + widgetId, chatId: req.body.chatId, question, trace,
+      surface: 'widget', shop, scope: 'widget:' + widgetId, chatId: req.body.chatId, question, trace, ...shared,
       exact: exactFaq(faqs, question),
       checkAvailability: (args, now) => checkShopAvailability(shop, args, now),
       async knowledge(query) {
         const answer = await answerFromPublishedShop(query, faqs, sources, { shopId: shop._id, trace })
-        if (answer || query !== question || trace.conflict || trace.incomplete) return answer
+        if (shared.agent || answer || query !== question || trace.conflict || trace.incomplete) return answer
         if (req.body.installTest === true) return widgetPilot(widgetId, question, sources, readOwnerAgentConfiguration())
         if (process.env.SHOPREPLY_WIDGET_PILOT_ENABLED === 'true' && widgetId === process.env.SHOPREPLY_WIDGET_PILOT_ID?.trim()) {
           pilotReason('missing_install_marker')
@@ -1946,6 +2089,17 @@ app.post('/api/public/widgets/:widgetId/chat', publicWidgetLimiter, requireDatab
         return null
       },
     })
+    if (shared.agent) {
+      await shared.usage.record(result)
+      citationsFor(result,faqs,sources,trace)
+      delete result.agentStatus
+      delete result.agentMessage
+      delete result.knowledgeGapOffered
+      if (!shop.callbackRequestsEnabled && result.handoffOffered) {
+        delete result.handoffOffered
+        if (result.answer === replyWording(result.replyLanguage || 'en').handoff) result.answer = noKnowledgeAnswer
+      }
+    }
     res.json({ shopName: shop.shopName, ...withAppointmentOffer(shop, result) })
   } catch (error) {
     console.error('Could not answer public widget question.')
@@ -1962,8 +2116,11 @@ app.use((error, req, res, next) => {
 
 export async function connectDatabase(uri = process.env.MONGODB_URI?.trim(), options = {}) {
   if (!uri) throw new Error('MONGODB_URI is not configured')
+  storesReady = false
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000, ...options })
   sessionStore.setPersistentStore(MongoStore.create({ client: mongoose.connection.getClient(), collectionName: 'sessions' }))
+  await Promise.all([User.init(), AuthChallenge.init()])
+  storesReady = true
   return mongoose.connection
 }
 
@@ -1976,7 +2133,13 @@ export function startServer() {
       return
     }
     connectDatabase(mongoUri)
-      .then(() => console.log('MongoDB connected.'))
+      .then(() => {
+        console.log('MongoDB connected.')
+        scheduleIndexing()
+        const timer = setInterval(scheduleIndexing, 60000)
+        timer.unref()
+        server.once('close', () => clearInterval(timer))
+      })
       .catch((error) => console.error('MongoDB connection failed. Check backend/.env and database network access.'))
   })
   return server

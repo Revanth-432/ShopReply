@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Continue with Google</title>
+<style>body{margin:0;display:flex;justify-content:center}</style>
+<div id="google"></div>
+<script>
+  // The parent provides only public configuration. Send the credential to that window alone.
+  const report = (type,credential) => parent.postMessage({type,credential},location.origin)
+  window.addEventListener('message', function configure(event) {
+    if (event.origin !== location.origin || event.source !== parent || parent === window) return
+    window.removeEventListener('message',configure)
+    const {clientId,nonce} = event.data
+    const timer = setTimeout(()=>report('failed'),12000)
+    const script = document.createElement('script')
+    script.src = 'https://accounts.google.com/gsi/client'
+    script.onerror = ()=>{ clearTimeout(timer); report('failed') }
+    script.onload = ()=>{
+      clearTimeout(timer)
+      try {
+        google.accounts.id.initialize({
+          client_id:clientId,nonce,auto_select:false,ux_mode:'popup',
+          callback:response=>report(response.credential?'credential':'failed',response.credential),
+        })
+        google.accounts.id.renderButton(document.getElementById('google'), {
+          type:'standard',size:'large',theme:'outline',text:'continue_with',
+          width:Math.min(400,innerWidth),click_listener:()=>report('waiting')
+        })
+        report('ready')
+      } catch { report('failed') }
+    }
+    document.head.append(script)
+  })
+</script>
+</html>

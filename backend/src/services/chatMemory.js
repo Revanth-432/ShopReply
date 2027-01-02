@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto'
 import { mixedQuestion, mixedReply } from './mixedChat.js'
+import { localizedEstimate } from './estimateLanguage.js'
+import { quantityQuery } from './priceTables.js'
 import { priceSubject } from './businessFacts.js'
 import ChatMemory from '../models/ChatMemory.js'
 import { catalogueChat, catalogueReply, customerItems } from './catalogueChat.js'
 import { formatCataloguePrice, resolveCatalogueBudget } from './catalogue.js'
 import { noKnowledgeAnswer } from './knowledgeSearch.js'
+import { localConversationIntent, clarification } from './previewReasoning.js'
 
 const lifetime = 30 * 60 * 1000
 const maxReferences = 50
@@ -71,10 +74,13 @@ function listContext(rows) {
 export async function answerWithMemory(options) {
   const { question, language } = mixedQuestion(options.question)
   const result = await answerTurn({ ...options, question })
+  if (options.trace?.retrieval === 'calculation' && result.answer && language) {
+    return { ...result, answer:localizedEstimate(result.answer,language) }
+  }
   return mixedReply(result, language, question)
 }
 
-async function answerTurn({ shop, scope, chatId, question, knowledge, catalogue, exact }) {
+async function answerTurn({ shop, scope, chatId, question, knowledge, catalogue, exact, calculate, trace }) {
   const privateAgent = scope.startsWith('agent:')
   const key = typeof chatId === 'string' && /^[a-f0-9]{32}$/.test(chatId)
     ? createHash('sha256').update(JSON.stringify([String(shop._id), scope, chatId])).digest('hex') : null
@@ -85,6 +91,9 @@ async function answerTurn({ shop, scope, chatId, question, knowledge, catalogue,
       await ChatMemory.updateOne({ _id: key }, { $set: {
         truncated: Boolean(next.truncated), subject: next.subject || null,
         items: next.items || [], selected: next.selected || null, topic: next.topic || null,
+        references: next.references || [], focus: next.focus ?? null,
+        purpose:next.purpose || null, ceiling:next.ceiling ?? null, exclusive:Boolean(next.exclusive),
+        totalBudget:Boolean(next.totalBudget), indirect:Boolean(next.indirect),
         expiresAt: new Date(Date.now() + lifetime),
       } }, { upsert: true })
     } else if (memory) await ChatMemory.deleteOne({ _id: key })
@@ -101,6 +110,34 @@ async function answerTurn({ shop, scope, chatId, question, knowledge, catalogue,
     const topic = topicFor(text)
     const subject = !topic && namedSubject(text, exact)
     return finish({ answer: exact }, topic ? { topic } : subject ? { subject } : null)
+  }
+  if (calculate) {
+    const calculated = await calculate(question, memory)
+    if (calculated) {
+      trace.retrieval = 'calculation'
+      const { context, partial, ...reply } = calculated
+      if (partial) trace.partial = true
+      return finish(reply, context || (reply.unanswered ? null : memory))
+    }
+    if (localConversationIntent(question) === 'clarify') return finish({ answer: clarification() }, memory)
+  }
+  const amount = quantityQuery(question)
+  if (amount) {
+    const name = amount.name || memory?.subject
+    if (!name) return finish({ answer: 'Which item should I calculate the price for?' }, memory)
+    const query = amount.name ? question : amount.quantity + ' ' + amount.per + ' of ' + name + ' price'
+    // Resolve an implicit item against current rates so later corrections
+    // keep the verified unit and item, without retaining a stale price.
+    if (!amount.name && calculate) {
+      const quote = await calculate(query)
+      if (quote?.context) {
+        trace.retrieval = 'calculation'
+        return finish({ answer:quote.answer }, quote.context)
+      }
+    }
+    const answer = await knowledge(query)
+    const verified = answer && answer !== noKnowledgeAnswer && name.length <= 64 && answer.toLowerCase().includes(name)
+    return finish({ answer: answer || noKnowledgeAnswer }, verified ? { subject:name } : null)
   }
   const ids = memory?.items || []
   if (scope.startsWith('widget:') && shop.appointmentRequestsEnabled && /^can i book an appointment(?: tomorrow)?$/.test(text)) {
@@ -194,10 +231,22 @@ async function answerTurn({ shop, scope, chatId, question, knowledge, catalogue,
   }
 
   const match = catalogue ? await catalogue(question) : await catalogueChat(shop._id, question)
-  if (match?.results) return list(match.results, match.title)
+  if (match?.results) {
+    // A partial catalogue name must not shadow a complete published rate
+    // for a different item (for example a course and its workbook).
+    const subject = calculate && priceSubject(question)
+    if (subject && !match.results.some(row => row.name.toLowerCase() === subject)) {
+      const fact = await knowledge(question)
+      if (fact && fact !== noKnowledgeAnswer) return finish({ answer: fact }, subject.length <= 64 ? { subject } : null)
+    }
+    return list(match.results, match.title)
+  }
   if (match) return finish(match)
   if (key && followUp && !memory) return { answer: noItem }
   const answer = await knowledge(question)
+  if (trace?.references?.length) {
+    return finish({ answer }, { references: trace.references, focus: trace.focus })
+  }
   const topic = topicFor(text)
   const smallTalk = /^(?:thanks|thank you|thanks a lot|ok|okay|great|cool|thank you so much)$/.test(text)
   if (smallTalk) return finish({ answer: answer || 'You’re welcome!' }, memory)

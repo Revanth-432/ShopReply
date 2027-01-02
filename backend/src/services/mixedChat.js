@@ -1,5 +1,6 @@
 import { noKnowledgeAnswer } from './knowledgeSearch.js'
 import { serviceListQuery, simplePrice } from './businessFacts.js'
+import { spendingQuestion } from './estimateLanguage.js'
 
 // Visitors often mix English with Telugu or Hindi typed in Latin letters.
 // Rewrite only the current turn. A new English question stays in English.
@@ -32,7 +33,8 @@ function searchQuestion(text) {
   if (/^(dhanyavadalu|shukriya|dhanyavaad|dhanyavad)$/.test(text)) return 'thanks'
   const budget = text.match(/(?:₹\s*)?(\d+(?:\.\d+)?)\s*(?:(?:rs|rupees|rupayalu|rupaye)\s*)?(lopu|kanna takkuva|se kam|ke andar|varaku|tak)\b/)
   const tokens = text.replace(budget?.[0] || '', '').split(' ').filter(word => word && !fillers.has(word))
-    .map(word => vocabulary.get(word) || word)
+    .map(word => word === 'band' && /\b(?:entha|kitna|kitne|price|cost|rate|dhara|daam)\b/.test(text)
+      ? word : vocabulary.get(word) || word)
   const terms = tokens.join(' ').replace(/^(first|second|third|last) (?:di|this)\b/, '$1')
   if (budget) {
     const subject = !terms && /\bkya milega\b/.test(text) ? 'items' : terms
@@ -104,6 +106,8 @@ export function mixedQuestion(question) {
     const query = mixedQuestion(question.slice(0, preference.index))
     return { ...query, language: requested[preference[1]?.toLowerCase()] || (preference[0].includes('తెలుగు') ? 'te' : 'hi') }
   }
+  const spending = spendingQuestion(question)
+  if (spending) return spending
   const text = question.normalize('NFKC').toLowerCase().replace(/[?!,;:…।]/g, ' ').replace(/\.(?!\d)/g, ' ').replace(/\s+/g, ' ').trim()
   const script = /\p{Script=Telugu}/u.test(text) ? 'te' : /\p{Script=Devanagari}/u.test(text) ? 'hi' : null
   if (script) return { language: script, question: searchQuestion(scriptQuestion(text)) }
@@ -196,6 +200,23 @@ export function mixedReply(result, language, question = '') {
     return render(result.requestedService + step[language])
   }
   const answer = result.answer
+  // Keep the item, currency, number and any source caveats verbatim.
+  const rate = /^([^\n]+?) — (₹[\d,]+(?:\.\d+)?) per ([a-z]+)(\n[\s\S]*)?$/i.exec(answer)
+  if (rate) {
+    const [, name, value, unit, note = ''] = rate
+    const units = {
+      metre: ['మీటరు','मीटर'], kg: ['కిలో','किलो'], litre: ['లీటరు','लीटर'],
+      piece: ['ఒక్కటి','इकाई'], hour: ['గంట','घंटा'], day: ['రోజు','दिन'],
+      night: ['రాత్రి','रात'], session: ['సెషన్','सत्र'],
+    }
+    const [teluguUnit, hindiUnit] = Object.hasOwn(units, unit) ? units[unit] : [unit,unit]
+    return render({
+      te: name + ' ధర — ' + teluguUnit + 'కు ' + value + '.',
+      hi: name + ' की कीमत ' + value + ' प्रति ' + hindiUnit + ' है।',
+      'te-Latn': name + ' dhara ' + value + ' per ' + unit + '.',
+      'hi-Latn': name + ' ka daam ' + value + ' per ' + unit + ' hai.',
+    }[language] + note)
+  }
   if (answer === 'I couldn’t find a matching catalogue item in that budget.' || answer === 'None of those items fit that budget.') return render(labels[6])
   if (serviceListQuery(question)) {
     return render(labels[1] + ': ' + answer.replace(/^(?:[^:\n]+: )?(?:(?:our )?services(?: include| offered)?\s*[:–-]\s*|we (?:offer|provide) )/i, ''))

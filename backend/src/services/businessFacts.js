@@ -1,3 +1,5 @@
+import { tableAnswer, tablePriceSubject, tableQuery } from './priceTables.js'
+
 // Compare complete item names. Never discard qualifiers or equate two facts
 // just because they contain the same number.
 export function itemKey(name) {
@@ -10,6 +12,10 @@ export function priceSubject(question) {
   const text = itemKey(question).replace(/[?.!,।]+$/, '')
     .replace(/^(?:(?:please|pls|plz|hi|hello|hey|kindly)[, ]+|(?:(?:can|could|would) you (?:please )?)?(?:tell|show|give) me )+/u, '')
     .replace(/[, ]+(?:please|pls|plz|thanks|thank you)$/, '')
+  // A question about a waiver needs a policy, not a price for the preceding words.
+  if (/\bwithout (?:an? |the )?(?:fee|charge|cost)$/.test(text)) return null
+  const unitPrice = /^(?:(?:what is|how much does) )?(.+?) (?:costs?|price|rate) (per [a-z]+)$/.exec(text)
+  if (unitPrice) return itemKey(unitPrice[1]) + ' ' + unitPrice[2]
   const m = /^(?:how much (?:do you charge for|would (?:it|you) (?:cost|charge) for|is|for|does|would)|what do you charge for|(?:what(?:'s| is| are) )?(?:(?:your|the) )?(?:price|cost|rate|charges?|fee)(?: of| for)?) (.+?)(?: cost)?$/.exec(text)
     || /^(?:what (?:does|is) )?(.+?) (?:costs?|price|pricing|rate|charges?|fee)$/.exec(text)
   return m ? itemKey(m[1]) : null
@@ -37,6 +43,11 @@ export function serviceListQuery(query) {
 // A precise price or list query is handled here even when the evidence is
 // missing (null). Only other queries (undefined) continue to semantic search.
 export function lookupFact(query, questions, notes, blocks) {
+  const table = tableQuery(query)
+  if (table) {
+    const answer = tableAnswer(table, notes)
+    if (answer !== undefined) return answer
+  }
   const subject = priceSubject(query)
   const duration = /^(?:how long (?:does|will) (.+?) (?:take|last)|(?:what is (?:the )?)?duration (?:of|for) (.+?)|(.+?) duration)[?.!]*$/i.exec(query.trim())
   if (duration) {
@@ -96,6 +107,10 @@ export function lookupFact(query, questions, notes, blocks) {
         if (names.length && names.length <= 20) add('Services: ' + names.join(', '), 'services', source.title)
       }
     }
+  }
+  if (subject) {
+    const answer = tableAnswer(tablePriceSubject(subject), notes)
+    if (answer !== undefined) return found.size ? null : answer
   }
   return found.size === 1 ? found.values().next().value : null
 }

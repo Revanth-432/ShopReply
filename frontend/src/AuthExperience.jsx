@@ -157,7 +157,7 @@ export function InteractiveChatDemo() {
 export function AuthExperience({ themePicker, children, registering }) {
   return <main className="sr-auth" data-register={registering}>
     <section className="sr-account" aria-labelledby="sr-auth-title">
-      <header><Wordmark /><a href="#home">← Back to home</a></header>
+      <header><Wordmark /><a href="/#home">← Back to home</a></header>
       {children}
       <footer><span>© {copyrightYear} ShopReply</span>{themePicker}</footer>
     </section>

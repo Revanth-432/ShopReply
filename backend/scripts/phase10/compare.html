@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>ShopReply · Phase 10 browser results</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f8f6f2;color:#28211d;font:16px/1.5 system-ui,sans-serif}
+main{width:min(1240px,94%);margin:0 auto 60px}header{padding:36px 0 20px}header small,summary{color:#8b4922;font-weight:650}
+h1{font:normal clamp(32px,4vw,52px)/1.1 Georgia,serif;letter-spacing:-1px;margin:12px 0}
+p{margin:8px 0}header p,small,#count{color:#63594f}summary{cursor:pointer}details{margin-top:15px;max-width:860px}
+#stats,.controls,.pair{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}#stats>div,.pair>div{background:#fff;padding:16px 20px;border:1px solid #e4dcd2;border-radius:8px}
+strong{display:block;font-size:25px;letter-spacing:-.5px}label{font-size:14px;font-weight:600}
+.controls{align-items:end;margin:22px 0 12px;grid-template-columns:1.5fr 1fr 1fr 1fr}
+select,input{display:block;padding:10px;width:100%;font:inherit;font-weight:400;margin-top:4px;background:white;color:inherit;border:1px solid #b8ad9f;border-radius:5px}
+:focus-visible{outline:3px solid #a35423;outline-offset:2px}#count{font-size:14px;margin:14px 0 22px}
+h2{font-size:22px;margin:24px 0 12px;border-top:1px solid #cbbdb0;padding-top:22px}article{margin-bottom:28px}
+h3{margin:4px 0 0;font-size:18px}article>small{display:block;margin-bottom:10px}
+.pair{grid-template-columns:1fr 1fr}.pair p{white-space:pre-line;overflow-wrap:anywhere}.pair>div.fail{background:#fff3eb;border-color:#c38567}
+b{font-size:14px}em{font-style:normal;font-weight:650;font-size:13px;color:#17634b;margin-left:12px}.fail em{color:#98381d}
+@media(max-width:780px){#stats,.controls{grid-template-columns:repeat(2,1fr)}.pair{grid-template-columns:1fr}#stats>div,.pair>div{padding:12px}strong{font-size:22px}}
+</style>
+<main>
+<header><small>SHOPREPLY &nbsp; / &nbsp; PHASE 10 &nbsp; / &nbsp; CHROME</small>
+<h1>Conversation accuracy</h1>
+<label id="runLabel" hidden>Browser run<select id="run"></select></label>
+<p id="scope"></p>
+<details><summary>How to read the results</summary><p>Each row compares one customer turn in the signed-in agent preview and the signed-out installed widget. Expected facts come from the test PDFs and shop fixtures. The score counts each visible answer separately. Complete conversations require every turn to pass.</p>
+<p>Gemini attempts include classification, evidence selection and retries. A safe fallback can pass for an unsupported question even when a request failed. Times measure how long the reply took to appear. These are scripted browser tests with fictional data and repeated question patterns.</p></details></header>
+<section id="stats" aria-label="Overall scores"></section>
+<div class="controls">
+<label>Search<input id="search" type="search" placeholder="Question, price or answer"></label>
+<label>Business<select id="business"><option value="">All businesses</option></select></label>
+<label>Result<select id="filter"><option value="">All results</option><option value="miss">Miss on either side</option><option value="diff">Different pass outcomes</option><option value="error">Provider failure</option></select></label>
+<label>Processing<select id="path"><option value="">All turns</option><option value="gemini">Gemini attempted</option><option value="blocked">Provider blocked</option><option value="local">Local on both sides</option></select></label>
+</div>
+<div id="count" role="status"></div><section id="list" aria-label="Paired conversations"></section>
+</main>
+<script type="application/json" id="data">DATA_HERE</script>
+<script>
+const get=id=>document.getElementById(id)
+const dataset=JSON.parse(get('data').textContent)
+const runs=Array.isArray(dataset)?{'Browser run':dataset}:dataset
+for (const name of Object.keys(runs))get('run').add(new Option(name,name))
+get('runLabel').hidden=Object.keys(runs).length<2
+let pairs,rows
+function add(parent,tag,text,cls){
+ const el=document.createElement(tag)
+ el.textContent=text
+ if(cls)el.className=cls
+ parent.append(el)
+ return el
+}
+const group=keys=>Object.values(rows.reduce((m,r)=>{const k=keys.map(key=>r[key]).join('|');(m[k]??=[]).push(r);return m},{}))
+function selectRun(){
+rows=runs[get('run').value]
+pairs=group(['sector','thread','turn'])
+get('business').length=1
+for(const name of new Set(rows.map(r=>r.sector)))get('business').add(new Option(name,name))
+get('stats').replaceChildren()
+get('scope').textContent=new Set(rows.map(r=>r.sector)).size+' fictional businesses · '+rows.filter(r=>r.calls).length+' turns attempted Gemini · '+rows.filter(r=>r.blocked).length+' blocked by the runner · '+rows.filter(r=>r.http.includes(429)).length+' turns throttled'
+function score(name,group){
+ const n=group.filter(r=>r.pass).length
+ const box=add(get('stats'),'div','')
+ add(box,'small',name)
+ add(box,'strong',(100*n/group.length).toFixed(2)+'%')
+ add(box,'small',n+' / '+group.length+' passed')
+}
+score('All answers',rows)
+score('Private agent',rows.filter(r=>r.surface==='agent'))
+score('Public widget',rows.filter(r=>r.surface==='widget'))
+score('Complete conversations',group(['sector','surface','thread']).map(g=>({pass:g.every(r=>r.pass)})))
+show()
+}
+function show(){
+ const selected=get('business').value, route=get('path').value, mode=get('filter').value
+ const query=get('search').value.toLowerCase().trim()
+ const list=get('list')
+ list.replaceChildren()
+ let previous='',n=0
+ for(const pair of pairs){
+  const r=pair[0]
+  if(selected && r.sector!==selected)continue
+  if(query && !pair.some(x=>[x.question,x.category,x.expected,x.answer].join(' ').toLowerCase().includes(query)))continue
+  if(mode==='miss' && pair.every(x=>x.pass))continue
+  if(mode==='diff' && r.pass===pair[1].pass)continue
+  if(mode==='error' && !pair.some(x=>x.providerFailed))continue
+  if(route==='gemini' && !pair.some(x=>x.calls))continue
+  if(route==='blocked' && !pair.some(x=>x.blocked))continue
+  if(route==='local' && !pair.every(x=>x.route==='Local'))continue
+  const title=r.sector+(r.holdout?' · Held-out business':'')+' · Conversation '+r.thread
+  if(previous!==title)add(list,'h2',title)
+  previous=title
+  n++
+  const article=add(list,'article','')
+  add(article,'h3',r.turn+'. '+r.question)
+  add(article,'small',r.category+' · Expected '+r.expected)
+  const grid=add(article,'div','','pair')
+  for(const x of pair){
+   const box=add(grid,'div','',x.pass?'':'fail')
+   add(box,'b',x.surface==='agent'?'Private agent':'Public widget')
+   add(box,'em',x.result)
+   add(box,'p',x.answer)
+   const provider=x.calls?'Gemini × '+x.calls+' · HTTP '+(x.http.join(', ')||'no response'):x.route
+   add(box,'small',provider+' · '+x.ms+' ms'+(x.timeout?' · Timeout':'')+(x.offer?' · Ask a person visible':''))
+  }
+ }
+ get('count').textContent=n+' of '+pairs.length+' paired turns shown. Scores above cover the full run.'
+}
+for(const id of ['search','business','filter','path'])get(id).addEventListener('input',show)
+get('run').addEventListener('change',selectRun)
+selectRun()
+</script></html>

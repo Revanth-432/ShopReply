@@ -145,4 +145,4 @@ button:enabled:active{transform:translateY(1px)}
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after {animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
-.boot{min-height:100svh;display:grid;place-items:center;background:var(--surface);color:var(--text);font:700 clamp(36px,5vw,60px)/1 var(--display);letter-spacing:-.075em}
+.boot{min-height:100svh;display:grid;place-items:center;background:var(--surface);color:var(--text);font:700 clamp(36px,5vw,60px)/1 var(--display);font-kerning:none;letter-spacing:-.079em;-webkit-text-stroke:.018em}

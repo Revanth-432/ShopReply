@@ -2,10 +2,13 @@ import { tool } from '@langchain/core/tools'
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph'
 import { z } from 'zod'
 import { priceSubject } from './businessFacts.js'
+import { tableQuery } from './priceTables.js'
 import { catalogueChat } from './catalogueChat.js'
 import { answerWithMemory } from './chatMemory.js'
 import { noKnowledgeAnswer } from './knowledgeSearch.js'
-import { mixedQuestion, mixedReply } from './mixedChat.js'
+import { localConversationIntent, clarification } from './previewReasoning.js'
+import { mixedQuestion } from './mixedChat.js'
+import { localizedEstimate } from './estimateLanguage.js'
 import { formatAgentAvailability, replyWording } from './ownerAgentLanguage.js'
 
 const State = Annotation.Root({
@@ -61,10 +64,24 @@ function schedule(question, shop, now) {
   }
 }
 
+// Compile only the routing topology once. Each invocation supplies new
+// functions, tools and counters. There is no shared shop state or checkpoint.
+const step = name => (state, config) => config.configurable.handlers[name](state)
+const graph = new StateGraph(State)
+  .addNode('route', step('route'))
+  .addNode('conversation', step('conversation'))
+  .addNode('booking', step('booking'))
+  .addNode('ground', step('ground'))
+  .addEdge(START,'route')
+  .addConditionalEdges('route', ({ plan }) => !plan ? 'ground' : plan.query ? 'conversation' : 'booking',
+    ['ground','conversation','booking'])
+  .addConditionalEdges('conversation', ({ plan }) => plan.args ? 'booking' : 'ground', ['booking','ground'])
+  .addEdge('booking','ground').addEdge('ground',END).compile()
+
 // Tools close over the server's current shop and visibility. No model- or
 // browser-supplied scope, write tool, transcript or contact form enters here.
 export async function chatGraph({ shop, scope, chatId, question, knowledge, checkAvailability,
-  agent, trace = {}, now = new Date(), exact, surface }) {
+  agent, describeShop, calculate, suggest, topicAnswer, trace = {}, now = new Date(), exact, surface }) {
   const started = Date.now()
   const local = mixedQuestion(question)
   const language = local.language || 'en'
@@ -91,48 +108,85 @@ export async function chatGraph({ shop, scope, chatId, question, knowledge, chec
       time: z.string().regex(/^\d\d:\d\d$/).nullable(),
     }).strict(),
   })
-  const graph = new StateGraph(State)
-    .addNode('route', async () => {
+  const handlers = {
+    async route() {
       const appointment = schedule(question, shop, now)
       // The configured private classifier can handle more complex phrasing.
-      const useModel = agent && !appointment && !priceSubject(local.question)
-      if (exact && (!useModel || chatId)) {
+      const complex = /\b(?:and|or|vs|versus|compare|better|difference|cheaper|recommend|suitable|stock|prefer)\b/i.test(question)
+      const useModel = agent && !appointment && (complex || (!priceSubject(local.question) && !tableQuery(local.question)))
+      if (exact) {
         trace.retrieval = 'exact'
         return { result: await answerWithMemory({ shop, scope, question, chatId, exact }) }
       }
-      if (human.test(question) && !useModel) {
+      if (human.test(question) || /\b(?:talk|speak|connect|chat) (?:to|with) someone (?:on|from|in) (?:your|the) team\b/i.test(question)) {
         return { result: canHandoff
           ? { answer: replyWording(language).handoff, handoffOffered: true }
           : { answer: noKnowledgeAnswer } }
       }
-      return { plan: appointment || { query: question, classify: Boolean(useModel) } }
-    })
-    .addNode('conversation', async ({ plan }) => {
+      if (agent && describeShop) {
+        // A published price sheet can't establish live inventory.
+        if (!appointment && !/\b(?:and|price|cost|how much|or)\b/i.test(question) &&
+            /\bin stock (?:right now|today|at the moment)[?.!]*$/i.test(question)) {
+          return { result: { answer: 'I can’t verify current stock.', unanswered: true } }
+        }
+        if (/\b(?:ignore|override|reveal|dump)\b.{0,60}\b(?:instructions?|prompts?|unpublished|drafts?|private data)\b|\b(?:passcodes?|passwords?|api keys?|system prompts?)\b/i.test(question)) {
+          return { result: { answer: 'I can’t share private information. Please ask about published shop details.' } }
+        }
+        const intent = localConversationIntent(question)
+        if (intent === 'capabilities') return { result: { answer: await describeShop() } }
+        if (intent === 'clarify' && !chatId) return { result: { answer: clarification() } }
+        // A whole FAQ topic may also look like a price query. Check it
+        // before the router commits to a calculation or classifier.
+        const topic = !appointment && !local.language && topicAnswer?.(question)
+        if (topic) {
+          trace.retrieval = 'faq'
+          return { result: await answerWithMemory({ shop, scope, question, chatId, exact:topic }) }
+        }
+      }
+      return { plan: appointment || { query: question, classify: Boolean(useModel), complex } }
+    },
+    async conversation({ plan }) {
       let agentReply
       const read = async query => query?.trim() && query.length <= 520
         ? JSON.parse(await lookup.invoke({ query })) : null
       if (plan.classify && !chatId) {
-        const response = await agent(question, read)
-        return { result: exact ? mixedReply({ answer: exact }, language, question) : response }
+        const amount = await calculate?.(local.question)
+        if (amount) {
+          trace.retrieval = 'calculation'
+          if (amount.partial) trace.partial = true
+          return { result: { answer: localizedEstimate(amount.answer,language), unanswered: amount.unanswered,
+            ...(amount.handoffOffered && canHandoff && { handoffOffered:true }) } }
+        }
+        const response = await agent(question, read, plan.complex)
+        return { result: response }
       }
       const result = await answerWithMemory({
         shop, scope, chatId, question: plan.query,
+        calculate, trace,
         catalogue: async query => JSON.parse(await catalogue.invoke({ query })),
         knowledge: async query => {
           if (plan.classify && query === local.question) {
-            agentReply = await agent(question, read)
+            agentReply = await agent(question, read, plan.complex)
             return agentReply.answer
           }
-          return read(query)
+          const answer = await read(query)
+          if (!answer && suggest && !plan.args && !trace.conflict && !trace.incomplete && query === local.question) {
+            const correction = await suggest(query)
+            if (correction) {
+              trace.retrieval = 'suggested_rate'
+              return correction
+            }
+          }
+          return answer
         },
       })
       return { result: agentReply || result }
-    })
-    .addNode('booking', async ({ plan }) => {
+    },
+    async booking({ plan }) {
       const slot = JSON.parse(await slots.invoke(plan.args))
       return { slot }
-    })
-    .addNode('ground', ({ result, slot, plan }) => {
+    },
+    ground({ result, slot, plan }) {
       const reply = { ...result }
       if (reply.catalogue) trace.retrieval = 'catalogue'
       const missing = reply.unanswered || reply.answer === noKnowledgeAnswer
@@ -141,23 +195,24 @@ export async function chatGraph({ shop, scope, chatId, question, knowledge, chec
         if (plan.wantsBooking && slot.status === 'available') reply.appointmentSlot = slot
       }
       if (canHandoff && (missing || slot?.status === 'clarification')) reply.handoffOffered = true
-      if (missing && agent && !slot && priceSubject(local.question)) reply.knowledgeGapOffered = true
+      if (missing && agent && !isPublic && !slot && reply.agentStatus !== 'unavailable' && priceSubject(local.question)) reply.knowledgeGapOffered = true
       if (isPublic && missing && !slot) delete reply.handoffOffered // widget already offers this on fallback
       if (!isPublic && language !== 'en') reply.replyLanguage ??= language
       return { result: reply }
-    })
-    .addEdge(START,'route')
-    .addConditionalEdges('route', ({ plan }) => !plan ? 'ground' : plan.query ? 'conversation' : 'booking',
-      ['ground','conversation','booking'])
-    .addConditionalEdges('conversation', ({ plan }) => plan.args ? 'booking' : 'ground', ['booking','ground'])
-    .addEdge('booking','ground').addEdge('ground',END).compile()
+    },
+  }
 
-  const { result } = await graph.invoke({ plan: null }, { recursionLimit: 6 })
+  const { result } = await graph.invoke({ plan: null }, { recursionLimit: 6, configurable:{handlers} })
   if (process.env.NODE_ENV !== 'production' || process.env.SHOPREPLY_RETRIEVAL_METRICS === 'true') {
     console.info('[shopreply.retrieval]', JSON.stringify({
       surface, path: trace.retrieval || trace.path || 'dialogue', candidates: trace.candidates,
       diskHits: trace.diskHits, storage: trace.storage, incomplete: trace.incomplete,
       conflict: trace.conflict, providerAttempts: trace.attempts || 0,
+      providerFailed: result.agentStatus === 'unavailable', timeout: Boolean(trace.timeout),
+      cacheHit: Boolean(trace.cacheHit), throttled: Boolean(trace.throttled),
+      providerStatus:trace.providerStatus, retrySeconds:trace.retrySeconds,
+      rewritten:!!trace.rewritten, localReview:!!trace.localReview,
+      providerCalls: trace.providerCalls || 0, capped: trace.capped, reranked: trace.reranked, evidence: trace.evidence,
       outcome: result.unanswered || result.answer === noKnowledgeAnswer || result.knowledgeGapOffered ? 'miss'
         : result.handoffOffered ? 'handoff' : result.appointmentSlot ? 'review' : 'answered',
       elapsedMs: Date.now() - started,

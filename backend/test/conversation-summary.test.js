@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
@@ -50,8 +51,7 @@ after(async () => {
 async function owner(alias) {
   const client = request.agent(app)
   const csrf = (await client.get('/api/auth/csrf').expect(200)).body.csrfToken
-  await client.post('/api/auth/register').set('X-CSRF-Token', csrf)
-    .send({ email: `${alias}@example.test`, password: 'Fictional-demo-123!' }).expect(201)
+  await loginOwner(client, { 'X-CSRF-Token': csrf }, { email: `${alias}@example.test`, password: 'Fictional-demo-123!' })
   await saveTestFaq(client, csrf)
   const settings = await client.put('/api/widget').set('X-CSRF-Token', csrf)
     .send({ enabled: true, faqIndexes: [0], callbackRequestsEnabled: true }).expect(200)

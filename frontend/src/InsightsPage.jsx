@@ -17,6 +17,60 @@ function AppointmentChart({ pending, confirmed }) {
   </div>
 }
 
+function ChatActivity() {
+  const [data, setData] = useState(null)
+  const [error, setError] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    let timer
+    async function load() {
+      try {
+        const response = await fetch('/api/insights/chat', { signal:controller.signal })
+        if (!response.ok) throw Error()
+        const result = await response.json()
+        if (controller.signal.aborted) return
+        setData(result)
+        setError(false)
+        if (result.index.processing) timer = setTimeout(load, 5000)
+      } catch {
+        if (!controller.signal.aborted) setError(true)
+      }
+    }
+    load()
+    return () => { controller.abort(); clearTimeout(timer) }
+  }, [refresh])
+
+  const index = data?.index
+  return <section className="panel">
+    <div className="row"><h2>Chat activity</h2>
+      <button className="auth-switch" onClick={() => setRefresh(n => n+1)}>Refresh</button>
+    </div>
+    {error ? <p role="alert">Could not load chat activity. Please refresh.</p> :
+      !data ? <Loading label="Loading chat activity"/> : <>
+        <p className="widget-note">Today, {data.day} UTC · Counts show how chat responded. Accuracy requires a review.</p>
+        <div className="report-grid">
+          {data.surfaces.map(s => <div key={s.surface}>
+            <h3>{s.surface === 'agent' ? 'Agent preview' : 'Public widget'}</h3>
+            {!s.requests ? <p className="knowledge-empty">No questions today.</p> :
+              <dl style={{margin:0}}>
+                {[
+                  ['Questions', s.requests], ['Answered', s.answered], ['Partial answers', s.partial],
+                  ['No answer', s.misses], ['Unavailable', s.failures], ['Call limit reached', s.capped],
+                  ['Average response', s.averageMs+' ms'], ['Model calls', s.providerCalls+' / '+s.limit],
+                  ['Saved selections reused',s.cached], ['Timeouts',s.timeouts], ['Throttled',s.throttled],
+                  ['Reported tokens', (s.inputTokens+s.outputTokens).toLocaleString()],
+                ].map(([label,value]) => <div className="row" key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+              </dl>}
+          </div>)}
+        </div>
+        <h3>Published sources</h3>
+        <p role="status">{index.ready} indexed · {index.passages} passages · {index.processing} processing · {index.onDemand} indexed on demand</p>
+        {index.failed > 0 && <p role="alert">Indexing failed for {index.failed} sources. Search still runs on demand. Review the sources before publishing again.</p>}
+      </>}
+  </section>
+}
+
 export default function InsightsPage({ go, activity, onOpen }) {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
@@ -78,6 +132,7 @@ export default function InsightsPage({ go, activity, onOpen }) {
         </div>) : <p className="empty-state">No open knowledge gaps. Flag unanswered questions in Agent preview.</p>}
       </section>
     </div>
+    <ChatActivity/>
     <section className="panel activity">
       <h2>Recent activity</h2>
       {activity?.length ? activity.map(item => <button className="row" key={item.id} onClick={() => onOpen(item)}>

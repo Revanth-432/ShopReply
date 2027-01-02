@@ -23,7 +23,7 @@ const ease=p=>p*p*(3-2*p)
 const smooth=(a,b,t)=>ease(clamp((t-a)/(b-a)))
 const pager=$('.pager'),shadows=all('.shadows i'),labels=all('.key li'),heads=all('.big')
 const wordmark=$('h1')
-const intro={word:0,ink:0,nav:0,sub:0,first:0,second:0,main:0}
+const intro={word:0,nav:0,sub:0,first:0,second:0,main:0}
 const flow={p:0}
 const scrollSpan=6.18
 const introDone=()=>{for(const k of Object.keys(intro))intro[k]=1}
@@ -69,7 +69,9 @@ function layout(){
    const f=parseFloat(getComputedStyle(el).fontSize)
    el.style.fontSize=Math.min(f*max/span.offsetWidth,H*[.36,.32,.33][i])+'px'
  })
- titleScale=Math.min(.32,Math.max(.208,235/wordmark.offsetWidth))
+ // Continue the centered .boot wordmark at its existing size, even on phones.
+ const bootSize=Math.min(60,Math.max(36,innerWidth*.05))
+ titleScale=Math.min(1,bootSize/parseFloat(getComputedStyle(wordmark).fontSize))
  titleX=(W-wordmark.offsetWidth)/2-wordmark.offsetLeft
  titleY=(H-wordmark.offsetHeight)/2-wordmark.offsetTop
  // Centres in viewport fractions, size capped by both axes. Angles are in radians.
@@ -130,8 +132,9 @@ function buildPose(p){
 function modelItem(pose,finish,enter,open,light){
  const [x,y,w,h,rx,ry,rz]=pose
  const d=1-enter,k=1-open
- return {x:x+d*(finish===2?.09:-.08)+px*.008*k,y:y-d*(y+.41)+py*.009*k,
-  size:Math.min(w*W,h*H)*(1-.18*d),rx:rx+d*.58+py*.073*k,ry:ry-d*.49+px*.119*k,rz:rz+d*.49,open,light,finish}
+ // Reveal each object in its own space instead of dropping through the title.
+ return {x:x+px*.008*k,y:y+d*.065+py*.009*k,
+  size:Math.min(w*W,h*H)*enter,rx:rx+d*.38+py*.073*k,ry:ry-d*.39+px*.119*k,rz:rz+d*.25,open,light,finish}
 }
 function renderObjects(p){
  const open=smooth(2.39,2.88,p)*(1-smooth(3.135,3.58,p))
@@ -181,7 +184,6 @@ function lettering(id,d){
   const k=1-intro.word
   line.style.transformOrigin='center'
   line.style.transform=`translate(${titleX*k}px,${titleY*k-out*H*.58}px) scale(${mix(1,titleScale,k)})`
-  line.style.opacity=intro.ink
  }else line.style.transform='translateY('+(sign*out*H*.51)+'px)'
  chars[id].forEach((ch,i)=>{
    const split=smooth(.09+.019*(i%5),.51+.016*(i%3),Math.abs(d))
@@ -232,6 +234,12 @@ function render(){
  if(Math.abs(tx-px)+Math.abs(ty-py)>.001)schedule()
 }
 function schedule(){if(!raf&&!document.hidden)raf=requestAnimationFrame(render)}
+// Anime already runs inside an animation frame. A second frame request here
+// can coalesce alternate updates and make the zoom look stepped.
+function renderIntro(){
+ if(raf)cancelAnimationFrame(raf)
+ render()
+}
 function skip(){
  if(enter){enter.cancel();enter=null;introDone()}
  schedule()
@@ -276,14 +284,13 @@ if(!playIntro||reduced.matches||locationStep()>0||scrollY>1){
  introDone()
  if(locationStep()>0)to(locationStep(),false)
 }else{
- enter=createTimeline({onUpdate:schedule,onComplete:()=>{enter=null;introDone();schedule()},defaults:{ease:'outCubic'}})
- .add(intro,{ink:[0,1],duration:275},0)
- .add(intro,{word:[0,1],duration:950,ease:'inOutQuart'},190)
- .add(intro,{nav:[0,1],duration:530},330)
- .add(intro,{sub:[0,1],duration:530},690)
- .add(intro,{first:[0,1],duration:870},455)
- .add(intro,{second:[0,1],duration:895},560)
- .add(intro,{main:[0,1],duration:984},670)
+ enter=createTimeline({onUpdate:renderIntro,onComplete:()=>{enter=null;introDone();schedule()},defaults:{ease:'outCubic'}})
+ .add(intro,{word:[0,1],duration:810,ease:'inOutCubic'},0)
+ .add(intro,{nav:[0,1],duration:460},160)
+ .add(intro,{sub:[0,1],duration:480},465)
+ .add(intro,{first:[0,1],duration:625},355)
+ .add(intro,{second:[0,1],duration:650},450)
+ .add(intro,{main:[0,1],duration:690},530)
 }
 render()
 return ()=>{

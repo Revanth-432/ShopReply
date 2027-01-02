@@ -1,3 +1,5 @@
+import { seedLegacyOwner } from './ownerFixture.js'
+import mongoose from 'mongoose'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -77,13 +79,16 @@ test('PDF upload succeeds through an authenticated HTTP route under the npm dev 
   const csrfResponse = await fetch(`${baseUrl}/api/auth/csrf`)
   saveCookies(csrfResponse)
   const { csrfToken } = await csrfResponse.json()
-  const registerResponse = await fetch(`${baseUrl}/api/auth/register`, {
+  const credentials = { email: `pdf-watch-${Date.now()}@test.invalid`, password: randomBytes(18).toString('base64url') }
+  const fixture = await mongoose.createConnection(isolatedUri.toString()).asPromise()
+  try { await seedLegacyOwner(fixture, credentials) } finally { await fixture.close() }
+  const loginResponse = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookieHeader(), 'X-CSRF-Token': csrfToken },
-    body: JSON.stringify({ email: `pdf-watch-${Date.now()}@test.invalid`, password: `Test-${randomBytes(18).toString('base64url')}` }),
+    body: JSON.stringify(credentials),
   })
-  saveCookies(registerResponse)
-  assert.equal(registerResponse.status, 201)
+  saveCookies(loginResponse)
+  assert.equal(loginResponse.status, 200)
 
   const pdf = await readFile(resolve(backendRoot, 'test/fixtures/shopreply-sample-salon-menu.pdf'))
   const uploadResponse = await fetch(`${baseUrl}/api/knowledge-sources/upload-pdf`, {

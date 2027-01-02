@@ -1,7 +1,7 @@
 import { answerKey, lookupFact } from './businessFacts.js'
 import { localSemanticAnswer } from './localSearch.js'
 import { lexicalRank, sourceBlocks } from './passages.js'
-export { sourceBlocks }
+export { sourceBlocks, terms as retrievalTerms }
 
 export const noKnowledgeAnswer = 'I don’t have that information yet.'
 
@@ -49,6 +49,7 @@ function knowledgeTerms(value) {
   // Count a parking phrase as one topic. Keep qualifiers such as "overnight"
   // in the query and leave the original passage untouched for display.
   return terms(String(value)
+    .replace(/\brequir(?:ed|es|ing)\b/gi, 'require')
     .replace(/^\s*(?:is|are)\s+there\b/i, '')
     .replace(/\b(?:car|vehicle)\s+park(?:ing)?\b/gi, 'parking')
     .replace(/\bpark(?:ing)?\s+(?:for\s+)?(?:(?:a|the|my|our|your)\s+)?(?:car|vehicle)s?\b/gi, 'parking')
@@ -364,6 +365,28 @@ async function searchLocally(question, faqs, sources, policy, scope) {
   return localSemanticAnswer(question, candidates, scope)
 }
 
+// Some PDFs contain a titled FAQ section alongside tables and other prose.
+// Bind each question to its adjacent answer, including wrapped lines, rather
+// than ranking the question itself as the strongest matching passage.
+function sectionFaqs(lines) {
+  const pairs = []
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^(?:frequently asked questions|faqs?)\s*:?$/i.test(lines[i])) continue
+    let j = i + 1
+    if (lines[j]?.endsWith('.') && lines[j+1]?.endsWith('?')) j++ // short introduction
+    while (lines[j]?.endsWith('?') && lines[j].length <= maxQuestionLength) {
+      const question = lines[j++]
+      let answer = ''
+      for (let n = 0; n < 4 && lines[j] && !/[?|]/.test(lines[j]); n++) {
+        answer += (answer ? ' ' : '') + lines[j++]
+        if (/[.!।]$/.test(answer)) break
+      }
+      if (answer.length <= 420 && /[.!।]$/.test(answer)) pairs.push({ question, answer, fromReply:true })
+    }
+  }
+  return pairs
+}
+
 // Treat a complete list of Q/A pairs as FAQs. Mixed notes keep the usual
 // plain-text behaviour so a malformed line never hides the rest of a source.
 function withQuestionLists(faqs, sources) {
@@ -373,6 +396,7 @@ function withQuestionLists(faqs, sources) {
     const lines = source.content.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     if (!lines.length || lines.length % 2 || !lines.every((line, i) =>
       (i % 2 ? /^A:\s*\S/i : /^Q:\s*\S/i).test(line))) {
+      questions.push(...sectionFaqs(lines))
       notes.push(source)
       continue
     }

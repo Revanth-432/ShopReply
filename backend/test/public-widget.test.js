@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -26,7 +27,7 @@ async function csrf(agent) {
 async function createOwner(email) {
   const agent = request.agent(app)
   const token = await csrf(agent)
-  await agent.post('/api/auth/register').set('X-CSRF-Token', token).send({ email, password }).expect(201)
+  await loginOwner(agent, { 'X-CSRF-Token': token }, { email, password })
   return { agent, token }
 }
 

@@ -16,7 +16,7 @@ export function Logo() {
 
 export function Wordmark({ staticMark = false }) {
   const Tag = staticMark ? 'span' : 'a'
-  return <Tag href={staticMark ? undefined : '#home'} className="sr-wordmark" aria-label={staticMark ? undefined : 'ShopReply home'}>
+  return <Tag href={staticMark ? undefined : '/#home'} className="sr-wordmark" aria-label={staticMark ? undefined : 'ShopReply home'}>
     <Logo/>ShopReply
   </Tag>
 }

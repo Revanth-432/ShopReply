@@ -8,17 +8,25 @@ export function passageRows(content) {
   const lines = String(content || '').split(/\r?\n/).map(line => line.trim())
   const rows = []
   let inr = false
+  let unitRate = false
   for (let i = 0; i < lines.length; i++) {
     let line = lines[i]
-    if (!line) { inr = false; continue }
+    if (!line) { inr = unitRate = false; continue }
     const cells = line.replace(/^\||\|$/g, '').split(/\s*(?:\||\t+)\s*/).map(x => x.trim())
-    if (/^(?:item|service|product|name|description)\b.*\b(?:price|cost|fee|rate)\b/i.test(line)) {
+    if (cells.length < 2) unitRate = false
+    // Leave unit-priced rows to the column-aware parser. Flattening these
+    // into a second, unitless price would contradict the same saved rate.
+    if (cells.length > 1 && /(?:\binr\b|₹)\s*(?:\/|per )\s*[a-z]+\b/i.test(cells.at(-1))) {
+      unitRate = true
+      inr = false
+    } else if (/^(?:item|service|product|name|description)\b.*\b(?:price|cost|fee|rate)\b/i.test(line)) {
+      unitRate = false
       inr = /₹|\binr\b/i.test(line)
     } else if (cells.length >= 2 && cells[0] && cells[0].length <= 100) {
       let last = cells.at(-1)
       if (inr && /^[\d,]+(?:\.\d{1,2})?$/.test(last)) last = '₹' + last
       const middle = cells.slice(1, -1)
-      if (amount.test(last) && (!middle.length || (middle.length === 1 && duration.test(middle[0])))) {
+      if (!unitRate && amount.test(last) && (!middle.length || (middle.length === 1 && duration.test(middle[0])))) {
         line = cells[0] + ' — ' + last + (middle.length ? ' (' + middle[0] + ')' : '')
       }
     } else if (label.test(line) && amount.test(lines[i+1] || '') &&

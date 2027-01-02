@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -11,8 +12,7 @@ import KnowledgeGap from '../src/models/KnowledgeGap.js'
 async function owner() {
   const client = request.agent(app)
   const token = (await client.get('/api/auth/csrf')).body.csrfToken
-  await client.post('/api/auth/register').set('X-CSRF-Token', token)
-    .send({ email: randomUUID() + '@example.test', password: randomUUID() }).expect(201)
+  await loginOwner(client, { 'X-CSRF-Token': token }, { email: randomUUID() + '@example.test', password: randomUUID() })
   const id = (await client.get('/api/shop').expect(200)).body.shop.id
   return { client, id }
 }

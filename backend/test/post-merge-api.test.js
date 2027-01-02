@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
@@ -19,7 +20,7 @@ async function owner() {
   const client = request.agent(app)
   const headers = { 'X-CSRF-Token': (await client.get('/api/auth/csrf')).body.csrfToken }
   const login = { email: randomUUID() + '@example.test', password: randomUUID() }
-  await client.post('/api/auth/register').set(headers).send(login).expect(201)
+  await loginOwner(client, headers, login)
   await client.get('/api/shop').expect(200)
   await saveTestFaq(client, headers['X-CSRF-Token'])
   const widget = async (settings = {}, status = 200) => (await client.put('/api/widget').set(headers)

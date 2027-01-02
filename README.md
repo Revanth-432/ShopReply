@@ -1,6 +1,8 @@
 # ShopReply
 
-ShopReply is a JavaScript/JSX React frontend with a local Express API. Owners sign in with an email and password; each owner gets a private shop, FAQ set, and plain-text Knowledge Base stored in MongoDB.
+ShopReply is a JavaScript/JSX React frontend with a local Express API. Each owner gets a private shop, FAQ set and Knowledge Base stored in MongoDB.
+
+See [Owner authentication setup](docs/AUTHENTICATION_SETUP.md) before signing up. Password signup and the first password login on older unverified accounts require mailbox verification. Verified owners sign in with a password or a linked Google account.
 
 ## Requirements
 
@@ -31,7 +33,7 @@ The two npm scripts use separate Vite modes and dependency caches. Both bind to 
 
 1. **0:00–0:30 · Saved FAQ** — Open the storefront chat and ask the exact published haircut question. Compare the reply with the saved answer.
 2. **0:30–1:00 · Gemini parking** — Ask “Is there somewhere to leave my car?” Show the saved parking sentence and check terminal 1 for `gemini_invoked` followed by `matched`.
-3. **1:00–2:00 · Ask a person** — Ask an unsupported question such as “Do you repair umbrellas?” Choose **Ask a person**, review the question, enter fictional details and consent. Leave email unchecked. Submit, reply from **Leads → Open conversation**, then **Refresh** in the widget.
+3. **1:00–2:00 · Ask a person** — Ask an unsupported question such as “Do you repair umbrellas?” Choose **Ask a person**, review the question, enter fictional details and consent. Leave email unchecked. Submit, reply from **Leads → Open conversation**, then watch the reply appear automatically in the widget.
 4. **2:00–3:00 · Appointment status** — Request a future appointment with fictional details and consent. Copy **Check appointment status** and open it to show **Pending**. Confirm in **Appointment requests**, then reopen the original link to show **Confirmed**.
 
 ## Configure and run the backend
@@ -60,7 +62,7 @@ npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite, usually `http://127.0.0.1:5173`. Create an owner account on first use, then sign in. The existing dashboard appears after authentication. Sign out from the account area at the bottom of the sidebar.
+Open `http://127.0.0.1:5173/#login`. First-time owners continue to plan selection and onboarding. Returning owners open their dashboard. Use **Profile → Account & Security** to verify a legacy email, manage sign-in methods or sign out on every device. Use **Profile → Sign out** for this device.
 
 ## Run the regression suite safely
 
@@ -121,6 +123,44 @@ New shops start without FAQs. In **Knowledge Base → Manage FAQs**, save your o
 
 ### Shared chat and retrieval
 
+#### Enable the intelligent widget for one shop
+
+From the repository root run the following once after updating dependencies. The second command downloads the pinned multilingual E5 small tokenizer and ONNX weights (about 135 MB), verifies the files and stores them under the ignored `backend/.tmp` directory. Search runs locally. Without these files, the app still uses lexical matching and the bundled MiniLM encoder.
+
+```powershell
+cd D:\Projects\ShopReply
+npm --prefix backend ci
+npm --prefix backend run setup:multilingual
+```
+
+1. Configure the existing private agent key and enable flag described below. Restart the backend and frontend in separate terminals with `npm --prefix backend run dev` and `npm --prefix frontend run dev`.
+2. Open **Chat Preview** and check **Agent preview**. In **Embed Widget**, select at least one safe FAQ, enable the public widget, check **Enable intelligent chat**, and save. This setting starts off for every shop. Existing snippets and widget IDs continue to work. Refresh the embedded page after saving.
+3. Only enable this for a business that approves processing visitor questions and relevant published evidence with Gemini. Visitors see a disclosure. Keep personal details out of chat. The app excludes form fields and chat transcripts and screens for common contact patterns. This screening cannot detect every kind of personal information.
+4. Turn off **Enable intelligent chat** to return the shop to local matching. Set `SHOPREPLY_PUBLIC_AGENT_ENABLED=false` and restart to stop the shared agent for all widgets. The separate fictional install-test pilot has its own switch. Turn off both for local-only public chat.
+
+#### Check both chat surfaces
+
+With the fictional rates below, open a fresh signed-out browser at `http://127.0.0.1:5173/embed/<public-widget-id>` and repeat the same questions in the signed-in agent preview. Start a new chat in each. Verify an exact published FAQ, then try the following.
+
+| Question | Check |
+| --- | --- |
+| Which costs less per metre, linen or cotton? | Cotton costs ₹175 less per metre. |
+| What about 4 metres? | The previous lower rate gives ₹580. |
+| 2 metres cotton and 3 metres linen | The combined base estimate is ₹1,250. |
+| I need fabric for windows. Which option is suitable for curtains and what is its rate per metre? | The selected evidence names linen and ₹320 per metre. |
+
+For a delivery check, use a separate test source with a simple price table without pricing disclaimers and a separate line reading “Free delivery on orders over ₹500.” Ask for an estimate and then “Is delivery free?” The server rechecks the amounts and distinguishes strict and inclusive thresholds. It declines ambiguous rules, unsupported units and mixed rates. Calculations cover up to five named lines, integer product counts and supported measured quantities. They are estimates, with no order, booking or stock guarantee.
+
+The memory window is 30 minutes. The agent can retain selected item names, units, quantities and list positions. It resolves them against current visibility and pricing each turn. Starting a new chat changes the conversation key. The visitor widget always filters out catalogue items hidden from customers.
+
+#### Evaluation and limits
+
+With the isolated test database described above, run `npm --prefix backend run test:shared-chat`. This exercises both HTTP surfaces, grounded responses, multilingual ranking, conflicting rates, withdrawal, shop isolation, expiry and budget controls. The multilingual ranking test requires the local model. `npm --prefix backend run evaluate:live` explicitly makes real Gemini requests using the backend key, a separate disposable database and fictional fixtures. It checks the expected recommendation, evidence count and provider activity. It can consume quota. Ordinary tests mock Gemini.
+
+The additional E5 pass combines lexical and cosine ranks over at most 48 candidates after the initial lookup. Its separate process can warm up while a request uses lexical evidence. Set `SHOPREPLY_MULTILINGUAL=false` to disable that pass. Up to eight short passages can go to the selection step. The server accepts only valid references, checks compatible units and does arithmetic locally. A valid reference can still be irrelevant. Evaluate with representative shop questions before general rollout.
+
+MongoDB's `chatusages` collection holds 31-day aggregate counters by shop, surface and UTC day, including latency totals, evidence counts, reranking, errors, misses, calls and reported token counts. It contains no messages. `SHOPREPLY_WIDGET_DAILY_CALLS` defaults to 100 and `SHOPREPLY_PREVIEW_DAILY_CALLS` to 200 per shop. A zero cap blocks that surface's shared-agent calls. Each request can reserve at most three calls including retries and translation. A failed call can consume a reservation. These are usage limits, not a currency invoice. A high answer rate alone does not establish accuracy.
+
 All three chat surfaces run a bounded LangGraph workflow with LangChain tools for knowledge, catalogue and availability. The server picks the shop and visibility. Exact FAQs take priority. Follow-ups reuse a short-lived reference and look up the current data again. A booking suggestion can prefill an appointment form. Only the reviewed form can submit a request.
 
 | Surface | Eligible information |
@@ -147,7 +187,7 @@ Try publishing a fictional policy such as “We accept cash, cards and UPI. We d
 
 If configured separately, the optional external semantic selector can still run after a local miss in owner preview. The public widget never uses that selector.
 
-## Private owner agent preview (Phase 1)
+## Private owner agent preview
 
 The dashboard’s **Use the opt-in agent preview** checkbox enables additional Gemini classification and translation in the private preview. Clear price questions and supported appointment checks can run locally. With agent mode disabled or its key missing, the dashboard indicates that standard preview is active. If a configured model fails, the agent falls back to local published evidence. To opt in locally, configure the following settings in `backend/.env`.
 
@@ -161,6 +201,28 @@ SHOPREPLY_AGENT_TIMEOUT_MS=4500
 These are separate settings. Do not replace `SEMANTIC_MODEL_API_KEY`, `SEMANTIC_MODEL_BASE_URL`, or `SEMANTIC_MODEL_NAME`; those continue to control the existing semantic preview. The agent accepts a maximum 500-character question, with a configurable 500–5,000 ms provider budget. Simple service or product lists with an explicit ceiling can use the local catalogue tool directly. Other questions use structured Gemini classification and may need a translation call. A temporary HTTP 502, 503 or 504 during classification can trigger one retry within the remaining time. Throttled, invalid or timed-out responses do not trigger a classifier retry. It runs at most four graph nodes (with a recursion limit of five) and is limited to six agent requests per owner per minute. Its read-only tools are `searchKnowledge` for published FAQs and Knowledge Base text, `checkAvailability` for the shop's service schedule, and `searchCatalogue` for published product and service names and INR prices. The app formats verified slot details and booking status directly. Translation uses only the selected published excerpt, preserves numeric facts such as prices, and falls back to the original excerpt if the translation fails its checks. Contact forms submit directly to ShopReply. Without an API key, the standard preview is used with a clear note.
 
 To check the budget filter, use a fictional service priced at ₹400 and compare **400 se kam services** with **400 tak services**. The first excludes it and the second includes it. An empty result is valid. In development, look for `path` equal to `local_budget` and `attempts` equal to 0 in the agent diagnostic. The `used` outcome means the agent completed the request. It does not prove a Gemini call. For a failure, match the response's `X-ShopReply-Diagnostic-Id` to `requestId` and inspect the duration, stage, timeout, provider status when supplied and fallback reason. Never share credentials or chat content.
+
+### Grounded answers in the opt-in preview and intelligent widget
+
+The private agent uses the signed-in shop's published snapshots. Exact FAQs, simple price calculations, explicit handoff and common introductions can run without Gemini. The assistant uses the shop name and checks for published catalogue items and enabled appointment availability before describing those capabilities. Standard preview retains draft access. The intelligent widget uses the same reasoning engine with public visibility restrictions.
+
+For harder questions the agent can rewrite the lookup or split it into two searches. It ranks the original and rewritten terms against published FAQs, Knowledge Base passages (including extracted PDF rows) and up to 100 eligible catalogue items. Gemini can receive the current question and up to eight relevant excerpts of up to 420 characters each. A question with a clearly stated use can skip classification. The selector chooses an action and up to three evidence IDs. ShopReply checks those IDs, displays saved facts, and calculates differences between comparable INR prices on the server. A partial answer can identify missing information and offer **Ask a person**. An invalid response or timeout cannot create a knowledge gap. The graph never submits the handoff form.
+
+To test with fictional data, sign in to a test shop, open **Knowledge Base**, save the following text as a source and publish it.
+
+```text
+Prices are examples before tax and delivery.
+Fabric | Common uses | INR/m
+Cotton | Shirts | 145
+Linen | Curtains | 320
+```
+
+1. In **Chat Preview**, turn on **Agent preview** and ask “How can u help me?” Check for your shop's name and the features you have enabled.
+2. Ask “Which costs less per metre, linen or cotton?” Cotton should be ₹175 less per metre. Check that the rates and the tax and delivery note are preserved.
+3. Ask “What is the linen rate and is it in stock?” Check for ₹320 per metre, no stock claim and an **Ask a person** offer.
+4. Edit the saved rate without publishing. Start a new chat and check that the approved rate still applies. Ask “Speak to a person” to check that no request is submitted without review and consent.
+
+Use the development retrieval log to distinguish a local hit from a completed evidence selection (`path` of `reasoning`). A model can still miss relevant evidence. These checks with a real provider require the configured key. The automated tests in `backend/test/preview-reasoning.test.js` use mocked Gemini responses and a separate test database.
 
 ### Start the apps and run the browser smoke test
 
@@ -290,7 +352,7 @@ cd D:\Projects\ShopReply\frontend
 npm run dev:demo
 ```
 
-Open the [demo storefront](http://127.0.0.1:4174/demo.html). Paste one or two widget IDs from the owner dashboard (comma separated) and choose **Load widgets**. The storefront embeds widgets from the [dashboard origin](http://127.0.0.1:5173). Public chat uses the shared graph with locally verified answers, catalogue results and eligible form offers. Requests are rate limited. Only the separate install-test pilot can send its approved fictional examples to Gemini.
+Open the [demo storefront](http://127.0.0.1:4174/demo.html). Paste one or two widget IDs from the owner dashboard (comma separated) and choose **Load widgets**. The storefront embeds widgets from the [dashboard origin](http://127.0.0.1:5173). Public chat uses the shared graph with locally verified answers, catalogue results and eligible form offers. Requests are rate limited. Gemini is optional through the shop's intelligent chat setting or the separate restricted pilot.
 
 The one-line installation loader is served at `http://127.0.0.1:5173/widget.js`. On **Embed widget**, choose **Copy install script**. It includes your public widget ID and loads the existing `/embed/<id>` iframe route; its origin comes from the loader URL. The iframe snippet remains available as a fallback.
 
@@ -316,11 +378,13 @@ Delivery is best effort. A failed or interrupted send does not replay when the v
 
 1. Use two isolated test owners with their own widgets enabled and callback requests turned on. Open Shop A’s install script on a signed-out storefront, ask a question that gets the fallback, choose **Ask a person**, review or edit the question, enter fictional contact details, check consent, and submit.
 2. Sign in as Shop A and open **Leads**. Confirm the request is marked **Needs human help** and only the reviewed question is shown. Select **Open conversation** and verify the conversation starts with that question only, not the prior chat or the optional callback message.
-3. Send a plain-text owner reply, then return to the same open visitor widget and select **Refresh**. Confirm the reply appears. Send a visitor response and select **Refresh** in the owner conversation to see it.
+3. Keep the widget and owner conversation visible. Send a plain-text owner reply and wait a few seconds for it to appear in the widget without clicking **Refresh**. Send a visitor response and check that it appears automatically in Leads. Try leaving a reply half typed on either side and check that an incoming message preserves it.
 4. Sign in as Shop B and confirm Shop A’s lead and conversation are absent. A signed-out owner request, a Shop B owner request using Shop A’s conversation ID, a visitor request using only a widget/conversation ID, and a visitor request using the wrong token must all be denied. The visitor token is held only in the open widget session; closing the widget or switching devices does not provide recovery.
 5. Submit a normal **Request a callback** separately and confirm it still appears as a regular New lead, without a shared conversation. Try an empty message and verify a clear error; refresh and retry a sent message to confirm it is not duplicated.
 
-The owner conversation endpoints require the signed-in shop and CSRF protection for writes. Visitors use an unguessable token held in widget memory and sent in a request header, along with the public widget and conversation IDs. The server stores only its hash. Conversation responses contain message text and timestamps only; they do not contain contact details. Messages are plain text, limited to 2,000 characters, and public and owner conversation requests are rate limited. Messages are fetched only when the visitor or owner selects **Refresh** or sends a message.
+The owner conversation endpoints require the signed-in shop and CSRF protection for writes. Visitors use an unguessable token held in widget memory and sent in a request header, along with the public widget and conversation IDs. The server stores only its hash. Conversation responses contain message text and timestamps only; they do not contain contact details. Messages are plain text, limited to 2,000 characters, and public and owner conversation requests are rate limited.
+
+Open conversations in Leads, the widget and the private conversation link check for replies about every four seconds. Checks pause when the tab is hidden or the widget is collapsed and resume when visible. Temporary failures slow down retries. **Refresh** remains available for an immediate check.
 
 ### On-demand conversation summary browser check
 
@@ -337,7 +401,7 @@ For a plain HTML page that tests only the generated scripts, open `http://127.0.
 
 ### Optional Gemini pilot on install-test.html
 
-The pilot defaults to off. Use one dedicated fictional shop containing only test material. Do not assume the example ID in the HTML belongs to a test shop.
+The pilot defaults to off. Leave **Enable intelligent chat** unchecked for this pilot test. The shared agent takes precedence when enabled. Use one dedicated fictional shop containing only test material. Do not assume the example ID in the HTML belongs to a test shop.
 
 1. Enable that shop's widget and callbacks. Publish a Knowledge Base source containing “Complimentary parking is behind the building.” Keep any matching FAQ unpublished for this check. Published PDF extracts work through the same approved text snapshot.
 2. Use that shop's install snippet in `frontend/public/install-test.html`. Leave one launcher active to avoid overlapping buttons.
@@ -402,7 +466,7 @@ The backend health route remains available without MongoDB and reports `database
 - `GET /api/health` — API and database status.
 - `GET /api/auth/csrf` — secure session CSRF token.
 - `GET /api/auth/me` — current session owner.
-- `POST /api/auth/register` and `POST /api/auth/login` — create an account or sign in.
+- `POST /api/auth/register` starts email verification. `POST /api/auth/register/verify` completes signup. `POST /api/auth/login` signs in with a password.
 - `POST /api/auth/logout` — destroy the current session.
 - `GET /api/shop` and `PUT /api/shop` — load and save only the signed-in owner's shop.
 - `GET /api/knowledge-sources` — list the signed-in owner's sources.
@@ -537,7 +601,7 @@ after a reload. The widget must remain enabled.
 1. Create a sending key at https://resend.com/api-keys. Keep it private. The Resend test sender can only send to your own Resend account address.
 2. Stop the backend. In the backend folder run `npm.cmd run email:setup` on Windows or `npm run email:setup` elsewhere. Paste the key into the hidden terminal prompt. The command fills missing settings in the existing ignored `.env`, including a random secret and the test sender `onboarding@resend.dev`. It preserves configured values. It does not contact Resend or verify the key.
 3. Run `npm.cmd run dev` and keep the frontend running at the configured URL. Check **Embed widget → Allow callback requests** for setup status. Refresh the embedded widget. Email is unavailable until the backend has all four settings.
-4. Start a new **Ask a person** request and opt into email. Enter the address you use for Resend. Open the newest link on the same laptop and click **Confirm email**. Click **Refresh** in the conversation to check status. Future owner replies to this conversation can now be emailed.
+4. Start a new **Ask a person** request and opt into email. Enter the address you use for Resend. Open the newest link on the same laptop and click **Confirm email**. Return to the conversation and wait for the email status to update. Future owner replies to this conversation can now be emailed.
 5. If no message arrives, check spam, Resend's email logs and the backend terminal. An HTTP 403 may mean a sender or recipient restriction. For other recipients use a verified sender as described below. Never share keys, raw links or your environment file.
 
 ### Configure Resend
@@ -571,5 +635,5 @@ servers send real mail, so use only controlled test addresses for manual checks.
 
 1. Enable the widget and callbacks. In a signed-out widget ask an unsupported question, choose **Ask a person**, review the question, consent and check **Email me replies**. Enter a test address and submit.
 2. Check the verification email has no question or conversation link. Confirm once and close the widget.
-3. In **Leads → Open conversation**, send a unique reply. Check that only one email arrives with exactly that reply. Open **Continue conversation** in a fresh Incognito window and respond. Refresh in Leads and verify the response.
+3. In **Leads → Open conversation**, send a unique reply. Check that only one email arrives with exactly that reply. Open **Continue conversation** in a fresh Incognito window and respond. Verify that the response appears automatically in the open Leads conversation.
 4. Repeat without opt-in and with an unconfirmed address. Neither should receive reply mail. Check that a second shop has no access.

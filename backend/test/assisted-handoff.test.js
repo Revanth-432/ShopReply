@@ -1,3 +1,4 @@
+import { loginOwner } from './ownerFixture.js'
 import { saveTestFaq } from './faqFixture.js'
 import { testDatabaseUri } from './database.js'
 import assert from 'node:assert/strict'
@@ -57,8 +58,7 @@ after(async () => {
 async function createShop(alias) {
   const client = request.agent(app)
   const csrf = (await client.get('/api/auth/csrf').expect(200)).body.csrfToken
-  await client.post('/api/auth/register').set('X-CSRF-Token', csrf)
-    .send({ email: `${alias}@example.test`, password: 'Fictional-demo-123!' }).expect(201)
+  await loginOwner(client, { 'X-CSRF-Token': csrf }, { email: `${alias}@example.test`, password: 'Fictional-demo-123!' })
   await saveTestFaq(client, csrf)
   await client.put('/api/widget').set('X-CSRF-Token', csrf).send({ enabled: false, faqIndexes: [0] }).expect(200)
   return {
@@ -127,6 +127,7 @@ test('private preview offers handoff only when needed and submits one owner-scop
   assert.deepEqual(updated.messages.map(({ sender, text }) => ({ sender, text })), [
     { sender: 'visitor', text: edited }, { sender: 'owner', text: reply },
   ])
-  assert.deepEqual(modelInputs.map((input) => input.question), [explicit, unanswered, faq, unrelated])
+  // Explicit handoff and exact published FAQs need no external classification.
+  assert.deepEqual(modelInputs.map((input) => input.question), [unanswered, unrelated])
   for (const input of modelInputs) assert.deepEqual(Object.keys(input).sort(), ['question', 'shopContext'])
 })

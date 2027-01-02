@@ -146,6 +146,7 @@
 .app-shell .bot-name span { color:#f3dfcc; }
 .app-shell .chat-messages { gap:18px; }
 .app-shell .message-bubble { line-height:1.65; white-space:pre-wrap; padding:12px 16px; }
+.app-shell .message-bubble .chat-source { display:block; margin-top:6px; font-size:12px; line-height:1.5; color:var(--muted,currentColor); }
 .app-shell .user .message-bubble { background:var(--action); color:white; }
 .app-shell .chat-input { background:var(--panel); border-radius:12px; }
 .app-shell .preview-heading { flex-wrap:wrap; gap:10px; }
